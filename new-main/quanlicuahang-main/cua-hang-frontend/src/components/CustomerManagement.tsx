@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo, type ChangeEvent } from 'react';
-import axios from 'axios';
 import * as XLSX from 'xlsx';
 import {
   Table,
@@ -31,13 +30,13 @@ import {
 import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
 import { printContractDirectly, type Customer } from './ContractPrint';
+import { customerService } from '../services/api';
+import { sanitizeExcelCell, sanitizePhoneHref } from '../utils/sanitize';
 
 dayjs.extend(customParseFormat);
 
 const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
-
-const BASE_API_URL = import.meta.env.VITE_API_URL || 'https://xedienthanhtuoi.vercel.app/api';
 
 export default function CustomerManagement() {
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -57,7 +56,7 @@ export default function CustomerManagement() {
   const fetchCustomers = async () => {
     setLoading(true);
     try {
-      const response = await axios.get(`${BASE_API_URL}/customers`);
+      const response = await customerService.getAll();
       if (response.data && response.data.success) {
         setCustomers(response.data.data);
       } else if (Array.isArray(response.data)) {
@@ -125,16 +124,16 @@ export default function CustomerManagement() {
     setSubmitting(true);
     try {
       if (editingCustomer && editingCustomer.id) {
-        await axios.put(`${BASE_API_URL}/customers/${editingCustomer.id}`, values);
+        await customerService.update(editingCustomer.id, values);
         message.success('Cập nhật thành công!');
       } else {
-        await axios.post(`${BASE_API_URL}/customers`, values);
+        await customerService.create(values);
         message.success('Thêm mới thành công!');
       }
       setIsModalOpen(false);
       form.resetFields();
       fetchCustomers();
-    } catch (error) {
+    } catch {
       message.error('Lưu dữ liệu thất bại!');
     } finally {
       setSubmitting(false);
@@ -144,10 +143,10 @@ export default function CustomerManagement() {
   const handleDelete = async (id?: number) => {
     if (!id) return;
     try {
-      await axios.delete(`${BASE_API_URL}/customers/${id}`);
+      await customerService.delete(id);
       message.success('Đã xóa thành công!');
       fetchCustomers();
-    } catch (error) {
+    } catch {
       message.error('Xóa thất bại!');
     }
   };
@@ -197,17 +196,17 @@ export default function CustomerManagement() {
     const excelData = filtered.map((item, index) => ({
       'STT': index + 1,
       'ID Đơn': `#${item.id || index + 1}`,
-      'Thời Gian Mua': item.formTimestamp || (item.createdAt ? dayjs(item.createdAt).format('DD/MM/YYYY') : '---'),
-      'Khách Hàng': item.fullName || item.ho_ten || '---',
-      'Số Điện Thoại': item.phone || item.dien_thoai || '---',
-      'Địa Chỉ': item.address || item.dia_chi || '---',
-      'Tên Xe / Hãng': item.vehicleName || [item.brand, item.model].filter(Boolean).join(' ') || item.model || '---',
-      'Màu Sắc': item.color || item.mau || '---',
-      'Số Khung': item.frameNumber || item.so_khung || '---',
-      'Số Acquy': item.batteryNumber || item.so_pin || '---',
+      'Thời Gian Mua': sanitizeExcelCell(item.formTimestamp || (item.createdAt ? dayjs(item.createdAt).format('DD/MM/YYYY') : '---')),
+      'Khách Hàng': sanitizeExcelCell(item.fullName || item.ho_ten || '---'),
+      'Số Điện Thoại': sanitizeExcelCell(item.phone || item.dien_thoai || '---'),
+      'Địa Chỉ': sanitizeExcelCell(item.address || item.dia_chi || '---'),
+      'Tên Xe / Hãng': sanitizeExcelCell(item.vehicleName || [item.brand, item.model].filter(Boolean).join(' ') || item.model || '---'),
+      'Màu Sắc': sanitizeExcelCell(item.color || item.mau || '---'),
+      'Số Khung': sanitizeExcelCell(item.frameNumber || item.so_khung || '---'),
+      'Số Acquy': sanitizeExcelCell(item.batteryNumber || item.so_pin || '---'),
       'Giá Bán (VNĐ)': item.price ? Number(item.price).toLocaleString('vi-VN') : '0',
-      'Nhân Viên': item.staffName || '---',
-      'Chi Nhánh': item.branchName || '---',
+      'Nhân Viên': sanitizeExcelCell(item.staffName || '---'),
+      'Chi Nhánh': sanitizeExcelCell(item.branchName || '---'),
     }));
 
     const worksheet = XLSX.utils.json_to_sheet(excelData);
@@ -294,8 +293,9 @@ export default function CustomerManagement() {
       key: 'phone',
       render: (_: any, record: Customer) => {
         const phone = record.phone || record.dien_thoai;
+        const safeHref = sanitizePhoneHref(phone);
         return (
-          <a href={`tel:${phone}`} style={{ color: '#1677ff', fontWeight: 500 }}>
+          <a href={safeHref ? `tel:${safeHref}` : undefined} style={{ color: '#1677ff', fontWeight: 500 }}>
             {phone || '---'}
           </a>
         );

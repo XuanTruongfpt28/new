@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo } from 'react';
-import axios from 'axios';
 import {
   Card,
   Table,
@@ -39,12 +38,11 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import * as XLSX from 'xlsx';
-import { supabase } from '../supabase';
-import { logActivity } from '../utils/logger';
+import { inventoryService } from '../services/api';
+import { sanitizeExcelCell } from '../utils/sanitize';
 import type { SystemAccount, Customer } from '../App';
 
 const { Text } = Typography;
-const BASE_API_URL = import.meta.env.VITE_API_URL || 'https://xedienthanhtuoi.vercel.app/api';
 
 export interface VehicleStockItem {
   id?: number;
@@ -88,12 +86,7 @@ interface InventoryManagementProps {
   customers?: Customer[];
 }
 
-const cleanFrameStr = (str?: string): string => {
-  if (!str) return '';
-  return str.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().trim();
-};
-
-export const InventoryManagement = ({ currentUser, customers = [] }: InventoryManagementProps) => {
+export const InventoryManagement = ({ currentUser }: InventoryManagementProps) => {
   const [vehicleList, setVehicleList] = useState<VehicleStockItem[]>([]);
   const [logList, setLogList] = useState<InventoryLogItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -121,18 +114,11 @@ export const InventoryManagement = ({ currentUser, customers = [] }: InventoryMa
   const fetchData = async () => {
     setLoading(true);
     try {
-      const { data: invData, error: invError } = await supabase
-        .from('Inventory')
-        .select('*')
-        .order('id', { ascending: false });
-      if (!invError && invData) setVehicleList(invData);
-
-      const { data: logData, error: logError } = await supabase
-        .from('InventoryLog')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(100);
-      if (!logError && logData) setLogList(logData);
+      const res = await inventoryService.getAll();
+      if (res.data?.success && res.data.data) {
+        setVehicleList(res.data.data.items || []);
+        setLogList(res.data.data.logs || []);
+      }
     } catch (err) {
       console.error(err);
       message.error('Không thể tải danh sách xe tồn kho!');
@@ -150,102 +136,21 @@ export const InventoryManagement = ({ currentUser, customers = [] }: InventoryMa
     const hide = showSuccessMsg ? message.loading('Đang quét chính xác số khung các đơn bán...', 0) : () => {};
 
     try {
-      let allSales: Customer[] = customers;
-      if (!allSales || allSales.length === 0) {
-        const res = await axios.get(`${BASE_API_URL}/customers?limit=100000&pageSize=100000`);
-        if (res.data && res.data.success && Array.isArray(res.data.data)) {
-          allSales = res.data.data;
-        } else if (Array.isArray(res.data)) {
-          allSales = res.data;
-        }
-      }
-
-      if (!allSales || allSales.length === 0) {
-        hide();
-        setSyncing(false);
-        if (showSuccessMsg) message.warning('Chưa có dữ liệu đơn hàng nào!');
-        return;
-      }
-
-      const soldFrameMap = new Map<string, Customer>();
-      allSales.forEach((c) => {
-        const raw = (c.frameNumber || c.so_khung || '').trim();
-        const clean = cleanFrameStr(raw);
-        if (clean && clean !== '---' && clean.length >= 5) {
-          soldFrameMap.set(clean, c);
-        }
-      });
-
-      const { data: stockItems, error: stockErr } = await supabase
-        .from('Inventory')
-        .select('*')
-        .eq('status', 'in_stock');
-
-      if (stockErr || !stockItems) {
-        hide();
-        setSyncing(false);
-        if (showSuccessMsg) message.error('Lỗi truy vấn kho xe!');
-        return;
-      }
-
-      const matchedToSold: { item: VehicleStockItem; customer: Customer }[] = [];
-
-      stockItems.forEach((inv) => {
-        const invClean = cleanFrameStr(inv.frame_number);
-        if (!invClean) return;
-
-        if (soldFrameMap.has(invClean)) {
-          matchedToSold.push({ item: inv, customer: soldFrameMap.get(invClean)! });
-        }
-      });
-
-      if (matchedToSold.length > 0) {
-        for (const m of matchedToSold) {
-          await supabase
-            .from('Inventory')
-            .update({
-              status: 'sold',
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', m.item.id);
-
-          await supabase.from('InventoryLog').insert([
-            {
-              type: 'sale',
-              brand: m.item.brand,
-              model: m.item.model,
-              color: m.item.color,
-              quantity: 1,
-              from_branch: m.item.branch,
-              note: `Đồng bộ chính xác bán xe SK: ${m.item.frame_number} cho khách ${m.customer.fullName || m.customer.ho_ten || 'Khách mua'}`,
-              created_by: 'Hệ thống tự động',
-            },
-          ]);
-        }
-
-        // Ghi log hoạt động hệ thống
-        const matchedFrames = matchedToSold.map(m => m.item.frame_number).join(', ');
-        await logActivity({
-          actionType: 'SALE',
-          description: `Đồng bộ đơn bán: Cập nhật ${matchedToSold.length} xe sang ĐÃ BÁN [${matchedFrames}]`,
-          user: currentUser,
-        });
-
-        hide();
+      const res = await inventoryService.syncSold();
+      hide();
+      const matchedCount = res.data?.matchedCount || 0;
+      if (matchedCount > 0) {
         if (showSuccessMsg) {
-          message.success(`Đã cập nhật chính xác ${matchedToSold.length} xe sang ĐÃ BÁN!`);
+          message.success(res.data?.message || `Đã cập nhật chính xác ${matchedCount} xe sang ĐÃ BÁN!`);
         }
         await fetchData();
-      } else {
-        hide();
-        if (showSuccessMsg) {
-          message.info('Không có xe mới nào khớp với danh sách đơn bán.');
-        }
+      } else if (showSuccessMsg) {
+        message.info(res.data?.message || 'Không có xe mới nào khớp với danh sách đơn bán.');
       }
     } catch (err: any) {
       hide();
       console.error(err);
-      if (showSuccessMsg) message.error('Lỗi khi đồng bộ: ' + err.message);
+      if (showSuccessMsg) message.error('Lỗi khi đồng bộ: ' + (err?.response?.data?.message || err.message));
     } finally {
       setSyncing(false);
     }
@@ -256,62 +161,25 @@ export const InventoryManagement = ({ currentUser, customers = [] }: InventoryMa
   }, [vehicleList, selectedRowKeys]);
 
   const handleToggleStatus = async (record: VehicleStockItem) => {
-    const newStatus = record.status === 'in_stock' ? 'sold' : 'in_stock';
+    if (!record.id) return;
     try {
-      const { error } = await supabase
-        .from('Inventory')
-        .update({
-          status: newStatus,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', record.id);
-
-      if (error) throw error;
-
-      // Ghi log thao tác
-      await logActivity({
-        actionType: 'STATUS_CHANGE',
-        description: `Đổi trạng thái xe [${record.frame_number}] (${record.brand} ${record.model}) sang: ${newStatus === 'in_stock' ? 'TRONG KHO' : 'ĐÃ BÁN'}`,
-        user: currentUser,
-      });
-
-      message.success(`Đã đổi xe [${record.frame_number}] thành: ${newStatus === 'in_stock' ? 'TRONG KHO' : 'ĐÃ BÁN'}`);
+      const res = await inventoryService.toggleStatus(record.id);
+      message.success(res.data?.message || 'Đã đổi trạng thái xe!');
       fetchData();
     } catch (err: any) {
-      message.error('Lỗi khi đổi trạng thái: ' + err.message);
+      message.error('Lỗi khi đổi trạng thái: ' + (err?.response?.data?.message || err.message));
     }
   };
 
   const handleDeleteVehicle = async (item: VehicleStockItem) => {
+    if (!item.id) return;
     try {
-      const { error } = await supabase.from('Inventory').delete().eq('id', item.id);
-      if (error) throw error;
-
-      await supabase.from('InventoryLog').insert([
-        {
-          type: 'delete',
-          brand: item.brand,
-          model: item.model,
-          color: item.color,
-          quantity: 1,
-          from_branch: item.branch,
-          note: `Xóa xe số khung: ${item.frame_number}`,
-          created_by: currentUser.fullName,
-        },
-      ]);
-
-      // Ghi log xóa xe
-      await logActivity({
-        actionType: 'DELETE',
-        description: `Xóa xe số khung [${item.frame_number}] (${item.brand} ${item.model}) tại chi nhánh [${item.branch}]`,
-        user: currentUser,
-      });
-
-      message.success(`Đã xóa xe số khung [${item.frame_number}] khỏi hệ thống!`);
+      const res = await inventoryService.delete(item.id);
+      message.success(res.data?.message || `Đã xóa xe số khung [${item.frame_number}] khỏi hệ thống!`);
       setSelectedRowKeys((prev) => prev.filter((key) => key !== item.id));
       fetchData();
     } catch (err: any) {
-      message.error('Xóa thất bại: ' + err.message);
+      message.error('Xóa thất bại: ' + (err?.response?.data?.message || err.message));
     }
   };
 
@@ -321,40 +189,16 @@ export const InventoryManagement = ({ currentUser, customers = [] }: InventoryMa
     const hide = message.loading(`Đang xóa ${selectedRowKeys.length} xe đã chọn...`, 0);
 
     try {
-      const idsToDelete = selectedRowKeys;
-      const { error } = await supabase.from('Inventory').delete().in('id', idsToDelete);
-      if (error) throw error;
-
-      for (const item of selectedVehicles) {
-        await supabase.from('InventoryLog').insert([
-          {
-            type: 'delete',
-            brand: item.brand,
-            model: item.model,
-            color: item.color,
-            quantity: 1,
-            from_branch: item.branch,
-            note: `Xóa hàng loạt xe SK: ${item.frame_number}`,
-            created_by: currentUser.fullName,
-          },
-        ]);
-      }
-
-      // Ghi log xóa hàng loạt
-      const frameListStr = selectedVehicles.map((v) => v.frame_number).join(', ');
-      await logActivity({
-        actionType: 'DELETE',
-        description: `Xóa hàng loạt ${selectedVehicles.length} xe số khung: [${frameListStr}]`,
-        user: currentUser,
-      });
+      const idsToDelete = selectedRowKeys.map((k) => Number(k)).filter((n) => Number.isInteger(n) && n > 0);
+      const res = await inventoryService.batchDelete(idsToDelete);
 
       hide();
-      message.success(`Đã xóa thành công ${idsToDelete.length} xe!`);
+      message.success(res.data?.message || `Đã xóa thành công ${idsToDelete.length} xe!`);
       setSelectedRowKeys([]);
       fetchData();
     } catch (err: any) {
       hide();
-      message.error('Lỗi khi xóa hàng loạt: ' + err.message);
+      message.error('Lỗi khi xóa hàng loạt: ' + (err?.response?.data?.message || err.message));
     } finally {
       setSubmitting(false);
     }
@@ -367,50 +211,18 @@ export const InventoryManagement = ({ currentUser, customers = [] }: InventoryMa
     const hide = message.loading(`Đang chuyển ${selectedRowKeys.length} xe sang ${toBranch}...`, 0);
 
     try {
-      for (const item of selectedVehicles) {
-        const fromBranch = item.branch;
-        if (fromBranch === toBranch) continue;
-
-        await supabase
-          .from('Inventory')
-          .update({
-            branch: toBranch,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', item.id);
-
-        await supabase.from('InventoryLog').insert([
-          {
-            type: 'transfer',
-            brand: item.brand,
-            model: item.model,
-            color: item.color,
-            quantity: 1,
-            from_branch: fromBranch,
-            to_branch: toBranch,
-            note: `Chuyển hàng loạt xe SK: ${item.frame_number} (${note || 'Điều chuyển lô'})`,
-            created_by: currentUser.fullName,
-          },
-        ]);
-      }
-
-      // Ghi log luân chuyển hàng loạt
-      const transferredFrames = selectedVehicles.map((v) => v.frame_number).join(', ');
-      await logActivity({
-        actionType: 'TRANSFER',
-        description: `Luân chuyển hàng loạt ${selectedVehicles.length} xe [${transferredFrames}] sang chi nhánh [${toBranch}]`,
-        user: currentUser,
-      });
+      const ids = selectedRowKeys.map((k) => Number(k)).filter((n) => Number.isInteger(n) && n > 0);
+      const res = await inventoryService.batchTransfer({ ids, toBranch, note });
 
       hide();
-      message.success(`Đã chuyển thành công ${selectedRowKeys.length} xe sang ${toBranch}!`);
+      message.success(res.data?.message || `Đã chuyển thành công ${ids.length} xe sang ${toBranch}!`);
       setIsBatchTransferModalOpen(false);
       batchTransferForm.resetFields();
       setSelectedRowKeys([]);
       fetchData();
     } catch (err: any) {
       hide();
-      message.error('Lỗi khi chuyển kho hàng loạt: ' + err.message);
+      message.error('Lỗi khi chuyển kho hàng loạt: ' + (err?.response?.data?.message || err.message));
     } finally {
       setSubmitting(false);
     }
@@ -466,11 +278,11 @@ const handleExportInventoryExcel = () => {
 
     const branchRows = sortedVehicles.map((item, idx) => ({
       'STT': idx + 1,
-      'Hãng Xe': item.brand,
-      'Model Xe': item.model,
-      'Số Khung (VIN)': item.frame_number,
-      'Số Acquy / Pin': item.battery_number || '---',
-      'Màu Sắc': item.color,
+      'Hãng Xe': sanitizeExcelCell(item.brand),
+      'Model Xe': sanitizeExcelCell(item.model),
+      'Số Khung (VIN)': sanitizeExcelCell(item.frame_number),
+      'Số Acquy / Pin': sanitizeExcelCell(item.battery_number || '---'),
+      'Màu Sắc': sanitizeExcelCell(item.color),
       'Trạng Thái': '📦 Tồn Kho',
       'Ngày Nhập Kho': item.imported_at ? dayjs(item.imported_at).format('DD/MM/YYYY') : '---',
     }));
@@ -510,12 +322,12 @@ const handleExportInventoryExcel = () => {
 
     const soldRows = sortedSold.map((item, idx) => ({
       'STT': idx + 1,
-      'Chi Nhánh Bán': item.branch,
-      'Hãng Xe': item.brand,
-      'Model Xe': item.model,
-      'Số Khung (VIN)': item.frame_number,
-      'Số Acquy / Pin': item.battery_number || '---',
-      'Màu Sắc': item.color,
+      'Chi Nhánh Bán': sanitizeExcelCell(item.branch),
+      'Hãng Xe': sanitizeExcelCell(item.brand),
+      'Model Xe': sanitizeExcelCell(item.model),
+      'Số Khung (VIN)': sanitizeExcelCell(item.frame_number),
+      'Số Acquy / Pin': sanitizeExcelCell(item.battery_number || '---'),
+      'Màu Sắc': sanitizeExcelCell(item.color),
       'Trạng Thái': '✅ Đã Bán',
       'Cập Nhật Cuối': item.updated_at ? dayjs(item.updated_at).format('DD/MM/YYYY HH:mm') : '---',
     }));
@@ -589,6 +401,18 @@ const handleExportInventoryExcel = () => {
   };
 
   const handleFileSelect = (file: File) => {
+    const maxFileSizeBytes = 5 * 1024 * 1024;
+    if (file.size > maxFileSizeBytes) {
+      message.error('File Excel vượt quá giới hạn cho phép (tối đa 5MB)!');
+      return false;
+    }
+
+    const lowerName = file.name.toLowerCase();
+    if (!lowerName.endsWith('.xlsx') && !lowerName.endsWith('.xls')) {
+      message.error('Chỉ chấp nhận định dạng file .xlsx hoặc .xls!');
+      return false;
+    }
+
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
@@ -599,6 +423,11 @@ const handleExportInventoryExcel = () => {
 
         if (rawJson.length === 0) {
           message.warning('File Excel không có dữ liệu!');
+          return;
+        }
+
+        if (rawJson.length > 1000) {
+          message.error('Mỗi lần nhập tối đa 1.000 dòng để đảm bảo an toàn hệ thống!');
           return;
         }
 
@@ -648,69 +477,15 @@ const handleExportInventoryExcel = () => {
     const hide = message.loading('Đang lưu danh sách xe vào kho...', 0);
 
     try {
-      for (const row of excelPreviewData) {
-        const { data: existing } = await supabase
-          .from('Inventory')
-          .select('id')
-          .eq('frame_number', row.frame_number)
-          .maybeSingle();
-
-        if (existing) {
-          await supabase
-            .from('Inventory')
-            .update({
-              branch: row.branch,
-              brand: row.brand,
-              model: row.model,
-              color: row.color,
-              battery_number: row.battery_number,
-              status: 'in_stock',
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', existing.id);
-        } else {
-          await supabase.from('Inventory').insert([
-            {
-              frame_number: row.frame_number,
-              battery_number: row.battery_number,
-              branch: row.branch,
-              brand: row.brand,
-              model: row.model,
-              color: row.color,
-              status: 'in_stock',
-            },
-          ]);
-        }
-
-        await supabase.from('InventoryLog').insert([
-          {
-            type: 'import',
-            brand: row.brand,
-            model: row.model,
-            color: row.color,
-            quantity: 1,
-            to_branch: row.branch,
-            note: `Nhập xe SK: ${row.frame_number} (${row.note})`,
-            created_by: currentUser.fullName,
-          },
-        ]);
-      }
-
-      // Ghi log nhập lô Excel
-      await logActivity({
-        actionType: 'IMPORT',
-        description: `Nhập kho bằng Excel: Nạp thành công ${excelPreviewData.length} xe vào hệ thống`,
-        user: currentUser,
-      });
-
+      const res = await inventoryService.batchImport(excelPreviewData);
       hide();
-      message.success(`Đã nạp thành công ${excelPreviewData.length} xe theo số khung vào kho!`);
+      message.success(res.data?.message || `Đã nạp thành công ${excelPreviewData.length} xe theo số khung vào kho!`);
       setIsExcelModalOpen(false);
       setExcelPreviewData([]);
       await fetchData();
     } catch (err: any) {
       hide();
-      message.error('Lỗi khi lưu dữ liệu: ' + err.message);
+      message.error('Lỗi khi lưu dữ liệu: ' + (err?.response?.data?.message || err.message));
     } finally {
       setSubmitting(false);
     }
@@ -721,56 +496,22 @@ const handleExportInventoryExcel = () => {
     const { branch, brand, model, color, frame_number, battery_number, note } = values;
 
     try {
-      const { data: existing } = await supabase
-        .from('Inventory')
-        .select('id')
-        .eq('frame_number', frame_number.trim())
-        .maybeSingle();
-
-      if (existing) {
-        message.warning(`Số khung [${frame_number}] đã tồn tại trong hệ thống!`);
-        setSubmitting(false);
-        return;
-      }
-
-      await supabase.from('Inventory').insert([
-        {
-          frame_number: frame_number.trim(),
-          battery_number: (battery_number || '').trim(),
-          branch,
-          brand: brand.trim(),
-          model: model.trim(),
-          color: color.trim(),
-          status: 'in_stock',
-        },
-      ]);
-
-      await supabase.from('InventoryLog').insert([
-        {
-          type: 'import',
-          brand: brand.trim(),
-          model: model.trim(),
-          color: color.trim(),
-          quantity: 1,
-          to_branch: branch,
-          note: `Nhập xe SK: ${frame_number} - ${note || 'Nhập thủ công'}`,
-          created_by: currentUser.fullName,
-        },
-      ]);
-
-      // Ghi log nhập xe thủ công
-      await logActivity({
-        actionType: 'IMPORT',
-        description: `Nhập xe mới thủ công: [${frame_number}] (${brand} ${model}, màu ${color}) vào chi nhánh [${branch}]`,
-        user: currentUser,
+      const res = await inventoryService.create({
+        branch,
+        brand: brand.trim(),
+        model: model.trim(),
+        color: color.trim(),
+        frame_number: frame_number.trim(),
+        battery_number: (battery_number || '').trim(),
+        note,
       });
 
-      message.success(`Đã thêm xe ${brand} ${model} (SK: ${frame_number}) vào ${branch}!`);
+      message.success(res.data?.message || `Đã thêm xe ${brand} ${model} (SK: ${frame_number}) vào ${branch}!`);
       setIsImportModalOpen(false);
       importForm.resetFields();
       await fetchData();
     } catch (err: any) {
-      message.error('Lỗi khi thêm xe: ' + err.message);
+      message.error('Lỗi khi thêm xe: ' + (err?.response?.data?.message || err.message));
     } finally {
       setSubmitting(false);
     }
@@ -781,61 +522,13 @@ const handleExportInventoryExcel = () => {
     const { frame_number, toBranch, note } = values;
 
     try {
-      const { data: item } = await supabase
-        .from('Inventory')
-        .select('*')
-        .eq('frame_number', frame_number)
-        .maybeSingle();
-
-      if (!item) {
-        message.error('Không tìm thấy xe với số khung này!');
-        setSubmitting(false);
-        return;
-      }
-
-      if (item.branch === toBranch) {
-        message.warning('Chi nhánh nhận phải khác chi nhánh hiện tại của xe!');
-        setSubmitting(false);
-        return;
-      }
-
-      const fromBranch = item.branch;
-
-      await supabase
-        .from('Inventory')
-        .update({
-          branch: toBranch,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', item.id);
-
-      await supabase.from('InventoryLog').insert([
-        {
-          type: 'transfer',
-          brand: item.brand,
-          model: item.model,
-          color: item.color,
-          quantity: 1,
-          from_branch: fromBranch,
-          to_branch: toBranch,
-          note: `Chuyển xe SK: ${frame_number} (${note || 'Điều tiết kho'})`,
-          created_by: currentUser.fullName,
-        },
-      ]);
-
-      // Ghi log chuyển 1 xe
-      await logActivity({
-        actionType: 'TRANSFER',
-        description: `Luân chuyển xe [${frame_number}] (${item.brand} ${item.model}) từ [${fromBranch}] sang [${toBranch}]`,
-        user: currentUser,
-      });
-
-      message.success(`Đã chuyển xe số khung [${frame_number}] từ ${fromBranch} sang ${toBranch}!`);
+      const res = await inventoryService.transfer({ frame_number, toBranch, note });
+      message.success(res.data?.message || `Đã chuyển xe số khung [${frame_number}] sang ${toBranch}!`);
       setIsTransferModalOpen(false);
       transferForm.resetFields();
       fetchData();
     } catch (err: any) {
-      message.error('Lỗi khi luân chuyển: ' + err.message);
+      message.error('Lỗi khi luân chuyển: ' + (err?.response?.data?.message || err.message));
     } finally {
       setSubmitting(false);
     }

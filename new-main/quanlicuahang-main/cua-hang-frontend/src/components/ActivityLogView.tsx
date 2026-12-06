@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Card, Table, Tag, Input, Space, Button } from 'antd';
+import { Card, Table, Tag, Input, Space, Button, message } from 'antd';
 import { ReloadOutlined, HistoryOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { supabase } from '../supabase';
+import { analyticsService } from '../services/api';
 
 export const ActivityLogView: React.FC = () => {
   const [logs, setLogs] = useState<any[]>([]);
@@ -12,17 +12,13 @@ export const ActivityLogView: React.FC = () => {
   const fetchLogs = async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from('ActivityLog')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(300);
-
-      if (!error && data) {
-        setLogs(data);
+      const res = await analyticsService.getActivityLogs();
+      if (res.data?.success && Array.isArray(res.data.data)) {
+        setLogs(res.data.data);
       }
     } catch (err) {
       console.error('Lỗi lấy lịch sử:', err);
+      message.error('Không thể tải nhật ký thao tác!');
     } finally {
       setLoading(false);
     }

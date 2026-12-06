@@ -26,7 +26,7 @@ import {
   AimOutlined,
 } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
-import { supabase } from '../supabase';
+import { analyticsService } from '../services/api';
 
 const { Text } = Typography;
 
@@ -94,15 +94,13 @@ export const SalesAnalytics = ({ customers, brandOptions, parseDateDetails }: Sa
 
   const selectedMonthStr = reportDate.format('YYYY-MM');
 
-  // Tải chỉ tiêu từ Supabase theo tháng
+  // Tải chỉ tiêu từ Backend API theo tháng
   const fetchTargets = async (monthStr: string) => {
     try {
-      const { data, error } = await supabase
-        .from('BranchTarget')
-        .select('*')
-        .eq('month_year', monthStr);
+      const res = await analyticsService.getTargets(monthStr);
+      const data = res.data?.data;
 
-      if (!error && data) {
+      if (res.data?.success && Array.isArray(data)) {
         const map: Record<string, number> = {};
         data.forEach((row: any) => {
           map[row.branch] = Number(row.target_vehicles) || 0;
@@ -126,17 +124,22 @@ export const SalesAnalytics = ({ customers, brandOptions, parseDateDetails }: Sa
     setTargetModalMonth(newMonth);
     const mStr = newMonth.format('YYYY-MM');
 
-    const { data } = await supabase
-      .from('BranchTarget')
-      .select('*')
-      .eq('month_year', mStr);
-
-    const initialValues: Record<string, number> = {};
-    BRANCH_LIST.forEach((b) => {
-      const found = data?.find((row: any) => row.branch === b);
-      initialValues[b] = found ? Number(found.target_vehicles) || 0 : 0;
-    });
-    setEditingTargets(initialValues);
+    try {
+      const res = await analyticsService.getTargets(mStr);
+      const data = res.data?.data;
+      const initialValues: Record<string, number> = {};
+      BRANCH_LIST.forEach((b) => {
+        const found = Array.isArray(data) ? data.find((row: any) => row.branch === b) : null;
+        initialValues[b] = found ? Number(found.target_vehicles) || 0 : 0;
+      });
+      setEditingTargets(initialValues);
+    } catch {
+      const emptyValues: Record<string, number> = {};
+      BRANCH_LIST.forEach((b) => {
+        emptyValues[b] = 0;
+      });
+      setEditingTargets(emptyValues);
+    }
   };
 
   // Mở Modal nhập KPI
@@ -150,23 +153,17 @@ export const SalesAnalytics = ({ customers, brandOptions, parseDateDetails }: Sa
     setIsTargetModalOpen(true);
   };
 
-  // Lưu KPI lên Supabase
+  // Lưu KPI qua Backend API
   const handleSaveTargets = async () => {
     setSavingTargets(true);
     const modalMonthStr = targetModalMonth.format('YYYY-MM');
     try {
       const payload = BRANCH_LIST.map((branch) => ({
-        month_year: modalMonthStr,
         branch,
         target_vehicles: Number(editingTargets[branch]) || 0,
-        updated_at: new Date().toISOString(),
       }));
 
-      const { error } = await supabase
-        .from('BranchTarget')
-        .upsert(payload, { onConflict: 'month_year,branch' });
-
-      if (error) throw error;
+      await analyticsService.saveTargets(modalMonthStr, payload);
 
       message.success(`Đã cập nhật chỉ tiêu tháng ${targetModalMonth.format('MM/YYYY')} thành công!`);
       if (modalMonthStr === selectedMonthStr) {
@@ -174,7 +171,7 @@ export const SalesAnalytics = ({ customers, brandOptions, parseDateDetails }: Sa
       }
       setIsTargetModalOpen(false);
     } catch (err: any) {
-      message.error('Lỗi lưu chỉ tiêu: ' + err.message);
+      message.error('Lỗi lưu chỉ tiêu: ' + (err?.response?.data?.message || err.message));
     } finally {
       setSavingTargets(false);
     }

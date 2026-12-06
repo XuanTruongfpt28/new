@@ -1,3 +1,5 @@
+import { escapeHtml } from '../utils/sanitize';
+
 export interface Customer {
   id?: number;
   fullName?: string;
@@ -28,24 +30,27 @@ export const printContractDirectly = (customer: Customer) => {
   const month = String(today.getMonth() + 1).padStart(2, '0');
   const year = today.getFullYear();
 
-  const hoTen = customer.fullName || customer.ho_ten || '';
-  const dienThoai = customer.phone || customer.dien_thoai || '';
-  const diaChi = customer.address || customer.dia_chi || '';
-  const modelXe = customer.vehicleName || [customer.brand, customer.model].filter(Boolean).join(' ') || customer.model || '';
-  const mauXe = customer.color || customer.mau || '';
-  const soKhung = customer.frameNumber || customer.so_khung || '';
-  const soPin = customer.batteryNumber || customer.so_pin || '';
+  const hoTen = escapeHtml(customer.fullName || customer.ho_ten || '');
+  const dienThoai = escapeHtml(customer.phone || customer.dien_thoai || '');
+  const diaChi = escapeHtml(customer.address || customer.dia_chi || '');
+  const modelXe = escapeHtml(
+    customer.vehicleName || [customer.brand, customer.model].filter(Boolean).join(' ') || customer.model || ''
+  );
+  const mauXe = escapeHtml(customer.color || customer.mau || '');
+  const soKhung = escapeHtml(customer.frameNumber || customer.so_khung || '');
+  const soPin = escapeHtml(customer.batteryNumber || customer.so_pin || '');
 
   const formatMoney = (val?: any) => {
     if (!val) return '';
     const num = Number(String(val).replace(/[^0-9]/g, ''));
-    return isNaN(num) || num === 0 ? String(val) : num.toLocaleString('vi-VN') + ' VNĐ';
+    return isNaN(num) || num === 0 ? escapeHtml(val) : `${num.toLocaleString('vi-VN')} VNĐ`;
   };
 
   const giaXe = formatMoney(customer.price || customer.gia_xe);
   const tongThanhToan = formatMoney(customer.tong_thanh_toan || customer.price || customer.gia_xe);
 
   const iframe = document.createElement('iframe');
+  iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';
@@ -55,7 +60,10 @@ export const printContractDirectly = (customer: Customer) => {
   document.body.appendChild(iframe);
 
   const doc = iframe.contentWindow?.document;
-  if (!doc) return;
+  if (!doc) {
+    document.body.removeChild(iframe);
+    return;
+  }
 
   const html = `
     <!DOCTYPE html>
@@ -160,7 +168,7 @@ export const printContractDirectly = (customer: Customer) => {
           Điện thoại: <strong>${dienThoai || '.........................'}</strong>
         </div>
         <div>Địa chỉ: <strong>${diaChi || '.......................................................................................................................................'}</strong></div>
-        <div>CCCD số: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Ngày cấp: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Ngày cấp: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Nơi cấp: Cục Cảnh sát quản lý hành chính về TTXH</div>
+        <div>CCCD số: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Ngày cấp: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Nơi cấp: Cục Cảnh sát quản lý hành chính về TTXH</div>
 
         <div style="margin: 3px 0 2px 0;">
           Sau khi bàn bạc và đi đến thống nhất, bên A đồng ý bán xe và bên B đồng ý mua xe với các điều khoản sau:
@@ -193,9 +201,7 @@ export const printContractDirectly = (customer: Customer) => {
                 <div>* Đã cọc:</div>
                 <div>* Giá xe: <strong>${giaXe}</strong></div>
                 <div>* <strong>Tổng thanh toán: ${tongThanhToan}</strong></div>
-                <div>Hình thức thanh toán:</div> <br />
-                </div>*Trả trước: &nbsp;&nbsp;&nbsp;&nbsp;</div> <br />
-                </div>*Còn lại:</div><br />
+                <div>Hình thức thanh toán:<br />*Trả trước: &nbsp;&nbsp;&nbsp;&nbsp;<br />*Còn lại:</div><br />
                 <div>* Phụ kiện theo xe: Bộ sạc</div>
               </td>
               <td>
@@ -216,14 +222,10 @@ export const printContractDirectly = (customer: Customer) => {
             <tr>
               <td>
                 <div class="bold">BMX, PEGA, DK, SONSU…JP, UNI</div>
-                
                 <div style="margin: 2px 0;">Bình bảo hành 12 tháng, phù 06 tháng ( nên xem hướng dẫn sử dụng ắc quy).</div><br />
-                
                 <div style="margin: 2px 0;">Động cơ, IC, bộ sạc bảo hành 12 tháng.</div><br />
-                
                 <div style="margin: 2px 0;">Bình bảo hành 12 tháng, phù 09 tháng ( nên xem hướng dẫn sử dụng ắc quy).</div>
-              
-                </td>
+              </td>
               <td>
                 <div class="bold">IV: Thoả thuận và thống nhất giữa hai bên như sau</div>
                 <div>* Giá bán xe chưa bao gồm phí trước bạ, phí bấm biển số và phí dịch vụ ( đối với xe máy điện)</div>
@@ -366,7 +368,9 @@ export const printContractDirectly = (customer: Customer) => {
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
     setTimeout(() => {
-      document.body.removeChild(iframe);
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
     }, 1000);
   }, 200);
 };

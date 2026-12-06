@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo, type ChangeEvent } from 'react';
-import axios from 'axios';
 import * as XLSX from 'xlsx';
 import {
   Table,
@@ -42,18 +41,23 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
-import { supabase } from './supabase';
 import { SalesAnalytics } from './components/SalesAnalytics';
 import { InventoryManagement } from './components/InventoryManagement';
 import { ActivityLogView } from './components/ActivityLogView';
-import { logActivity } from './utils/logger';
+import {
+  authService,
+  clearAuthToken,
+  customerService,
+  getAuthToken,
+  setAuthToken,
+  setOnUnauthorizedHandler,
+} from './services/api';
+import { escapeHtml, sanitizeExcelCell, sanitizePhoneHref } from './utils/sanitize';
 
 dayjs.extend(customParseFormat);
 
 const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
-
-const BASE_API_URL = import.meta.env.VITE_API_URL || 'https://xedienthanhtuoi.vercel.app/api';
 
 export interface Customer {
   id?: number;
@@ -89,20 +93,10 @@ export interface Customer {
 
 export interface SystemAccount {
   username: string;
-  password: string;
   fullName: string;
   branch: string;
   role: 'admin' | 'staff';
 }
-
-const DEFAULT_FIXED_ACCOUNTS: SystemAccount[] = [
-  { username: 'admin', password: '123456', fullName: 'Ban Quản Trị (Admin)', branch: 'Chợ Mới', role: 'admin' },
-  { username: 'chomoi', password: '123456', fullName: 'Chi Nhánh Chợ Mới', branch: 'Chợ Mới', role: 'staff' },
-  { username: 'lapvo', password: '123456', fullName: 'Chi Nhánh Lấp Vò', branch: 'Lấp Vò', role: 'staff' },
-  { username: 'lapvo5', password: '123456', fullName: 'Chi Nhánh Lấp Vò 5', branch: 'Lấp Vò 5', role: 'staff' },
-  { username: 'myluong3', password: '123456', fullName: 'Chi Nhánh Mỹ Luông 3', branch: 'Mỹ Luông 3', role: 'staff' },
-  { username: 'myluong4', password: '123456', fullName: 'Chi Nhánh Mỹ Luông 4', branch: 'Mỹ Luông 4', role: 'staff' },
-];
 
 export const extractVehicleInfo = (item: Customer) => {
   if (item.vehicleName && item.vehicleName.trim() && item.vehicleName.trim() !== '---') {
@@ -210,18 +204,18 @@ export const parseDateDetails = (customerData: any) => {
 const executePrintContract = (customer: Customer, selectedBranch: string = 'Chợ Mới') => {
   const { day, month, year } = parseDateDetails(customer);
 
-  const hoTen = customer.fullName || customer.ho_ten || '';
-  const dienThoai = customer.phone || customer.dien_thoai || '';
-  const diaChi = customer.address || customer.dia_chi || '';
-  const modelXe = extractVehicleInfo(customer);
-  const mauXe = customer.color || customer.mau || '';
-  const soKhung = customer.frameNumber || customer.so_khung || '';
-  const soPin = customer.batteryNumber || customer.so_pin || '';
+  const hoTen = escapeHtml(customer.fullName || customer.ho_ten || '');
+  const dienThoai = escapeHtml(customer.phone || customer.dien_thoai || '');
+  const diaChi = escapeHtml(customer.address || customer.dia_chi || '');
+  const modelXe = escapeHtml(extractVehicleInfo(customer));
+  const mauXe = escapeHtml(customer.color || customer.mau || '');
+  const soKhung = escapeHtml(customer.frameNumber || customer.so_khung || '');
+  const soPin = escapeHtml(customer.batteryNumber || customer.so_pin || '');
 
   const formatMoney = (val?: any) => {
     if (!val) return '';
     const num = Number(String(val).replace(/[^0-9]/g, ''));
-    return isNaN(num) || num === 0 ? String(val) : num.toLocaleString('vi-VN') + ' VNĐ';
+    return isNaN(num) || num === 0 ? escapeHtml(val) : `${num.toLocaleString('vi-VN')} VNĐ`;
   };
 
   const giaXe = formatMoney(customer.price || customer.gia_xe);
@@ -247,9 +241,20 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
     sellerTitle = 'Bên A ( Bên bán xe): Công ty TNHH XE ĐIỆN THANH TƯƠI ';
   }
 
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) {
-    alert('Vui lòng cho phép mở popup trên trình duyệt để in hợp đồng!');
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = 'none';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc) {
+    document.body.removeChild(iframe);
+    alert('Không thể khởi tạo khung in hợp đồng!');
     return;
   }
 
@@ -278,13 +283,13 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
             <tr>
               <td style="width: 50%; vertical-align: top; text-align: center;">
                 <strong style="font-size: 11.5px;">CÔNG TY TNHH XE ĐIỆN THANH TƯƠI</strong><br />
-                <span style="font-size: 10px;">${headerAddress}</span><br />
+                <span style="font-size: 10px;">${escapeHtml(headerAddress)}</span><br />
                 <span style="font-size: 10px;">ĐT: 0939.30.90.91</span>
               </td>
               <td style="width: 50%; vertical-align: top; text-align: center;">
                 <strong style="font-size: 11.5px;">CỘNG HOÀ XÃ HỘI CHỦ NGHĨA VIỆT NAM</strong><br />
                 <strong style="font-size: 11px;">Độc lập - Tự do - Hạnh phúc</strong><br />
-                <i style="font-size: 10px;">..., Ngày ${day} Tháng ${month} Năm ${year}</i>
+                <i style="font-size: 10px;">..., Ngày ${escapeHtml(day)} Tháng ${escapeHtml(month)} Năm ${escapeHtml(year)}</i>
               </td>
             </tr>
           </tbody>
@@ -295,8 +300,8 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
           <div class="bold" style="font-size: 11.5px;">(KIÊM HỢP ĐỒNG BÁN XE)</div>
         </div>
 
-        <div><strong>${sellerTitle}</strong></div>
-        <div>${bankAccount}</div>
+        <div><strong>${escapeHtml(sellerTitle)}</strong></div>
+        <div>${escapeHtml(bankAccount)}</div>
         <div>Điện thoại liên hệ : 0939.30.90.91</div>
         <div>CN1: Bình Hiệp A, xã Lấp Vò, tỉnh Đồng Tháp</div>
         <div>CN2: Tỉnh lộ 942, xã Chợ Mới, tỉnh An Giang</div>
@@ -419,27 +424,31 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
           </tbody>
         </table>
       </div>
-
-      <script>
-        window.onload = function() { window.print(); }
-      </script>
     </body>
     </html>
   `;
 
-  printWindow.document.open();
-  printWindow.document.write(htmlContent);
-  printWindow.document.close();
+  doc.open();
+  doc.write(htmlContent);
+  doc.close();
+
+  setTimeout(() => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    setTimeout(() => {
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    }, 1000);
+  }, 200);
 };
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<SystemAccount | null>(() => {
-    const saved = localStorage.getItem('currentUser');
-    return saved ? JSON.parse(saved) : null;
-  });
+  const [currentUser, setCurrentUser] = useState<SystemAccount | null>(null);
+  const [sessionChecking, setSessionChecking] = useState<boolean>(() => Boolean(getAuthToken()));
 
   const [authLoading, setAuthLoading] = useState<boolean>(false);
-  const [accounts, setAccounts] = useState<SystemAccount[]>(DEFAULT_FIXED_ACCOUNTS);
+  const [accounts, setAccounts] = useState<SystemAccount[]>([]);
   const [activeTab, setActiveTab] = useState<string>('customers');
 
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState<boolean>(false);
@@ -465,24 +474,50 @@ export default function App() {
 
   const fetchAccountsFromCloud = async () => {
     try {
-      const { data, error } = await supabase.from('Account').select('*');
-      if (!error && data && data.length > 0) {
-        const cloudAccounts: SystemAccount[] = data.map((item: any) => ({
-          username: item.username,
-          password: item.password,
-          fullName: item.fullName || item.fullname || item.username,
-          branch: item.branch,
-          role: item.role || (item.username === 'admin' ? 'admin' : 'staff'),
-        }));
-        setAccounts(cloudAccounts);
+      const res = await authService.listAccounts();
+      if (res.data?.success && Array.isArray(res.data.data)) {
+        setAccounts(res.data.data);
       }
     } catch (err) {
-      console.error('Lỗi tải tài khoản từ Supabase:', err);
+      console.error('Lỗi tải danh sách tài khoản:', err);
     }
   };
 
   useEffect(() => {
-    fetchAccountsFromCloud();
+    setOnUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setCustomers([]);
+      setAccounts([]);
+    });
+
+    // Clear legacy insecure localStorage entry
+    localStorage.removeItem('currentUser');
+
+    const token = getAuthToken();
+    if (!token) {
+      setSessionChecking(false);
+      return () => setOnUnauthorizedHandler(null);
+    }
+
+    authService
+      .me()
+      .then((res) => {
+        if (res.data?.success && res.data.user) {
+          setCurrentUser(res.data.user);
+        } else {
+          clearAuthToken();
+          setCurrentUser(null);
+        }
+      })
+      .catch(() => {
+        clearAuthToken();
+        setCurrentUser(null);
+      })
+      .finally(() => {
+        setSessionChecking(false);
+      });
+
+    return () => setOnUnauthorizedHandler(null);
   }, []);
 
   const handleLogin = async (values: any) => {
@@ -492,41 +527,19 @@ export default function App() {
     const cleanPassword = password.trim();
 
     try {
-      const { data, error } = await supabase
-        .from('Account')
-        .select('*')
-        .ilike('username', cleanUsername)
-        .eq('password', cleanPassword)
-        .maybeSingle();
-
-      if (!error && data) {
-        const loggedInUser: SystemAccount = {
-          username: data.username,
-          password: data.password,
-          fullName: data.fullName || data.fullname || data.username,
-          branch: data.branch,
-          role: data.role || (data.username === 'admin' ? 'admin' : 'staff'),
-        };
-        message.success(`Đăng nhập thành công: ${loggedInUser.fullName}!`);
-        localStorage.setItem('currentUser', JSON.stringify(loggedInUser));
-        setCurrentUser(loggedInUser);
-
-        // Ghi nhận lịch sử đăng nhập tự động
-        await logActivity({
-          actionType: 'LOGIN',
-          description: `Đăng nhập vào hệ thống (${loggedInUser.fullName})`,
-          user: {
-            username: loggedInUser.username,
-            fullName: loggedInUser.fullName,
-            branch: loggedInUser.branch,
-          },
-        });
-
+      const res = await authService.login(cleanUsername, cleanPassword);
+      if (res.data?.success && res.data.token && res.data.user) {
+        setAuthToken(res.data.token);
+        setCurrentUser(res.data.user);
+        message.success(`Đăng nhập thành công: ${res.data.user.fullName}!`);
         setAuthLoading(false);
         return;
       }
-    } catch (err) {
-      console.error('Lỗi xác thực Supabase:', err);
+    } catch (err: any) {
+      const serverMsg = err?.response?.data?.message;
+      message.error(serverMsg || 'Tên tài khoản hoặc mật khẩu không chính xác!');
+      setAuthLoading(false);
+      return;
     }
 
     message.error('Tên tài khoản hoặc mật khẩu không chính xác!');
@@ -539,48 +552,30 @@ export default function App() {
     const cleanNewPassword = newPassword.trim();
 
     try {
-      const { error } = await supabase
-        .from('Account')
-        .update({ password: cleanNewPassword })
-        .eq('username', selectedAccountToEdit.username);
-
-      if (error) {
-        message.error('Lỗi khi cập nhật mật khẩu lên Cloud: ' + error.message);
-        return;
-      }
-
-      message.success(`Đã đổi mật khẩu cho tài khoản [${selectedAccountToEdit.username}] thành công trên toàn hệ thống!`);
-      
-      // Ghi nhận lịch sử đổi mật khẩu
-      await logActivity({
-        actionType: 'STATUS_CHANGE',
-        description: `Đổi mật khẩu tài khoản [${selectedAccountToEdit.username}] trên toàn hệ thống`,
-      });
+      const res = await authService.changePassword(selectedAccountToEdit.username, cleanNewPassword);
+      message.success(
+        res.data?.message ||
+          `Đã đổi mật khẩu cho tài khoản [${selectedAccountToEdit.username}] thành công trên toàn hệ thống!`
+      );
 
       setIsPasswordModalOpen(false);
       passwordForm.resetFields();
-
       await fetchAccountsFromCloud();
-
-      if (currentUser?.username === selectedAccountToEdit.username) {
-        const updatedCurrent = { ...currentUser, password: cleanNewPassword };
-        setCurrentUser(updatedCurrent);
-        localStorage.setItem('currentUser', JSON.stringify(updatedCurrent));
-      }
     } catch (err: any) {
-      message.error('Lỗi kết nối máy chủ Supabase: ' + err.message);
+      message.error(err?.response?.data?.message || 'Lỗi khi cập nhật mật khẩu!');
     }
   };
 
   const handleLogout = async () => {
-    if (currentUser) {
-      await logActivity({
-        actionType: 'LOGOUT',
-        description: `Đăng xuất khỏi hệ thống (${currentUser.fullName})`,
-      });
+    try {
+      await authService.logout();
+    } catch {
+      // Best-effort logout audit
     }
-    localStorage.removeItem('currentUser');
+    clearAuthToken();
     setCurrentUser(null);
+    setCustomers([]);
+    setAccounts([]);
     loginForm.resetFields();
     message.info('Đã đăng xuất khỏi hệ thống');
   };
@@ -588,7 +583,7 @@ export default function App() {
   const fetchCustomers = async () => {
     setLoading(true);
     try {
-      const response = await axios.get(`${BASE_API_URL}/customers?limit=100000&pageSize=100000`);
+      const response = await customerService.getAll(10000);
       if (response.data && response.data.success && Array.isArray(response.data.data)) {
         setCustomers(response.data.data);
       } else if (Array.isArray(response.data)) {
@@ -698,64 +693,22 @@ export default function App() {
     setSubmitting(true);
     try {
       if (editingCustomer && editingCustomer.id) {
-        await axios.put(`${BASE_API_URL}/customers/${editingCustomer.id}`, values);
+        await customerService.update(editingCustomer.id, values);
         message.success('Cập nhật thành công!');
-
-        // Ghi log cập nhật khách hàng
-        await logActivity({
-          actionType: 'STATUS_CHANGE',
-          description: `Sửa thông tin khách hàng: [${values.fullName}] - SĐT: [${values.phone}]`,
-        });
       } else {
-        await axios.post(`${BASE_API_URL}/customers`, values);
+        const res = await customerService.create(values);
         message.success('Thêm mới thành công!');
 
         const frameNum = (values.frameNumber || '').trim();
-        const branch = values.branchName || currentUser?.branch || 'Chợ Mới';
-
-        // Ghi log tạo đơn bán mới
-        await logActivity({
-          actionType: 'SALE',
-          description: `Bán xe [${values.brand || ''} ${values.model || ''}] - Khách: [${values.fullName}] - Số khung: [${frameNum || 'N/A'}] - Chi nhánh: [${branch}]`,
-        });
-
-        if (frameNum) {
-          const { data: invItem } = await supabase
-            .from('Inventory')
-            .select('*')
-            .eq('frame_number', frameNum)
-            .maybeSingle();
-
-          if (invItem) {
-            await supabase
-              .from('Inventory')
-              .update({
-                status: 'sold',
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', invItem.id);
-
-            await supabase.from('InventoryLog').insert([
-              {
-                type: 'sale',
-                brand: invItem.brand,
-                model: invItem.model,
-                color: invItem.color,
-                quantity: 1,
-                from_branch: branch,
-                note: `Bán xe số khung: ${frameNum} cho khách ${values.fullName || 'Khách lẻ'}`,
-                created_by: currentUser?.fullName,
-              },
-            ]);
-            message.info(`Đã cập nhật xe số khung [${frameNum}] sang trạng thái ĐÃ BÁN.`);
-          }
+        if (res.data?.inventorySoldSynced && frameNum) {
+          message.info(`Đã cập nhật xe số khung [${frameNum}] sang trạng thái ĐÃ BÁN.`);
         }
       }
       setIsModalOpen(false);
       form.resetFields();
       fetchCustomers();
-    } catch {
-      message.error('Lưu dữ liệu thất bại!');
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Lưu dữ liệu thất bại!');
     } finally {
       setSubmitting(false);
     }
@@ -764,19 +717,11 @@ export default function App() {
   const handleDelete = async (id?: number) => {
     if (!id) return;
     try {
-      const targetCustomer = customers.find((c) => c.id === id);
-      await axios.delete(`${BASE_API_URL}/customers/${id}`);
+      await customerService.delete(id);
       message.success('Đã xóa thành công!');
-
-      // Ghi log xóa đơn khách hàng
-      await logActivity({
-        actionType: 'DELETE',
-        description: `Xóa hồ sơ khách hàng: [${targetCustomer?.fullName || targetCustomer?.ho_ten || id}] - SĐT: [${targetCustomer?.phone || 'N/A'}]`,
-      });
-
       fetchCustomers();
-    } catch {
-      message.error('Xóa thất bại!');
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Xóa thất bại!');
     }
   };
 
@@ -786,7 +731,7 @@ export default function App() {
 
     try {
       let allCustomers: Customer[] = [];
-      const response = await axios.get(`${BASE_API_URL}/customers?limit=100000&pageSize=100000`);
+      const response = await customerService.getAll(10000);
 
       if (response.data && response.data.success && Array.isArray(response.data.data)) {
         allCustomers = response.data.data;
@@ -835,21 +780,21 @@ export default function App() {
         return {
           'STT': index + 1,
           'ID Đơn': `#${item.id || index + 1}`,
-          'Thời Gian Mua': fullDate,
-          'Khách Hàng': item.fullName || item.ho_ten || '---',
-          'Số Điện Thoại': item.phone || item.dien_thoai || '---',
-          'Địa Chỉ': item.address || item.dia_chi || '---',
-          'Tên Xe / Hãng': extractVehicleInfo(item),
-          'Màu Sắc': item.color || item.mau || '---',
-          'Số Khung': item.frameNumber || item.so_khung || '---',
-          'Số Acquy': item.batteryNumber || item.so_pin || '---',
+          'Thời Gian Mua': sanitizeExcelCell(fullDate),
+          'Khách Hàng': sanitizeExcelCell(item.fullName || item.ho_ten || '---'),
+          'Số Điện Thoại': sanitizeExcelCell(item.phone || item.dien_thoai || '---'),
+          'Địa Chỉ': sanitizeExcelCell(item.address || item.dia_chi || '---'),
+          'Tên Xe / Hãng': sanitizeExcelCell(extractVehicleInfo(item)),
+          'Màu Sắc': sanitizeExcelCell(item.color || item.mau || '---'),
+          'Số Khung': sanitizeExcelCell(item.frameNumber || item.so_khung || '---'),
+          'Số Acquy': sanitizeExcelCell(item.batteryNumber || item.so_pin || '---'),
           'Giá Bán (VNĐ)': item.price
             ? Number(item.price).toLocaleString('vi-VN')
             : item.gia_xe
             ? Number(item.gia_xe).toLocaleString('vi-VN')
             : '0',
-          'Nhân Viên': item.staffName || item.nhan_vien || '---',
-          'Chi Nhánh': item.branchName || item.chi_nhanh || '---',
+          'Nhân Viên': sanitizeExcelCell(item.staffName || item.nhan_vien || '---'),
+          'Chi Nhánh': sanitizeExcelCell(item.branchName || item.chi_nhanh || '---'),
         };
       });
 
@@ -949,8 +894,9 @@ export default function App() {
       key: 'phone',
       render: (_: any, record: Customer) => {
         const phoneVal = record.phone || record.dien_thoai || '';
+        const safeHref = sanitizePhoneHref(phoneVal);
         return (
-          <a href={`tel:${phoneVal}`} style={{ color: '#1677ff', fontWeight: 500, whiteSpace: 'nowrap' }}>
+          <a href={safeHref ? `tel:${safeHref}` : undefined} style={{ color: '#1677ff', fontWeight: 500, whiteSpace: 'nowrap' }}>
             {phoneVal || '---'}
           </a>
         );
@@ -1102,6 +1048,24 @@ export default function App() {
     },
   ];
 
+  if (sessionChecking) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          background: 'linear-gradient(135deg, #096dd9 0%, #001529 100%)',
+          color: '#fff',
+          fontSize: 16,
+        }}
+      >
+        Đang kiểm tra phiên đăng nhập...
+      </div>
+    );
+  }
+
   if (!currentUser) {
     return (
       <div
@@ -1148,7 +1112,7 @@ export default function App() {
               XE ĐIỆN THANH TƯƠI
             </Title>
             <Text type="secondary" style={{ fontSize: 13 }}>
-              Hệ thống Quản lý Bán xe & In Hợp đồng
+              Hệ thống Quản lý Bán xe &amp; In Hợp đồng
             </Text>
           </div>
 
@@ -1159,7 +1123,8 @@ export default function App() {
             >
               <Input
                 prefix={<UserOutlined style={{ color: '#bfbfbf' }} />}
-                placeholder="Tài khoản (admin / chomoi / lapvo / myluong3 / myluong4)"
+                placeholder="Tên tài khoản"
+                autoComplete="username"
                 style={{ borderRadius: 8 }}
               />
             </Form.Item>
@@ -1170,7 +1135,8 @@ export default function App() {
             >
               <Input.Password
                 prefix={<LockOutlined style={{ color: '#bfbfbf' }} />}
-                placeholder="Mật khẩu (mặc định: 123456)"
+                placeholder="Mật khẩu"
+                autoComplete="current-password"
                 style={{ borderRadius: 8 }}
               />
             </Form.Item>
@@ -1193,25 +1159,6 @@ export default function App() {
               </Button>
             </Form.Item>
           </Form>
-
-          <div
-            style={{
-              marginTop: 16,
-              padding: '10px',
-              backgroundColor: '#f5f5f5',
-              borderRadius: 8,
-              textAlign: 'left',
-              fontSize: 12,
-              color: '#595959',
-            }}
-          >
-            <div><strong>Danh sách tài khoản hệ thống:</strong></div>
-            <div>• Ban Quản Trị: <Text code>admin</Text></div>
-            <div>• Chi nhánh Chợ Mới: <Text code>chomoi</Text></div>
-            <div>• Chi nhánh Lấp Vò: <Text code>lapvo</Text></div>
-            <div>• Chi nhánh Mỹ Luông 3: <Text code>myluong3</Text></div>
-            <div>• Chi nhánh Mỹ Luông 4: <Text code>myluong4</Text></div>
-          </div>
         </Card>
       </div>
     );
@@ -1362,7 +1309,7 @@ export default function App() {
                 icon={<SafetyCertificateOutlined />}
                 onClick={() => {
                   fetchAccountsFromCloud();
-                  setSelectedAccountToEdit(accounts[0]);
+                  setSelectedAccountToEdit(null);
                   setIsPasswordModalOpen(true);
                 }}
               >
@@ -1447,10 +1394,14 @@ export default function App() {
               key: 'fullName',
             },
             {
-              title: 'MẬT KHẨU',
-              dataIndex: 'password',
-              key: 'password',
-              render: (pwd) => <Text copyable={{ text: pwd }}>••••••</Text>,
+              title: 'VAI TRÒ',
+              dataIndex: 'role',
+              key: 'role',
+              render: (role) => (
+                <Tag color={role === 'admin' ? 'red' : 'blue'}>
+                  {role === 'admin' ? 'Admin' : 'Nhân viên'}
+                </Tag>
+              ),
             },
             {
               title: 'THAO TÁC',
@@ -1482,7 +1433,7 @@ export default function App() {
                 name="newPassword"
                 rules={[
                   { required: true, message: 'Nhập MK mới!' },
-                  { min: 4, message: 'Tối thiểu 4 ký tự!' },
+                  { min: 8, message: 'Mật khẩu mới phải có tối thiểu 8 ký tự!' },
                 ]}
               >
                 <Input.Password placeholder="Nhập mật khẩu mới..." style={{ width: '100%' }} />

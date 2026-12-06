@@ -1,6 +1,3 @@
-import { createClient } from '@supabase/supabase-js';
-
-const SUPABASE_URL = 'https://eaxeqenkavftvktewvyk.supabase.co';
-const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_4OIIxAffuM6phgLFkAIJXQ_EcHn4EMu';
-
-export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+// Direct browser access to Supabase has been removed for security.
+// All database reads/writes now go through the authenticated backend API in src/services/api.ts.
+export {};

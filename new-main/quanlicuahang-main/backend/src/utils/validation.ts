@@ -1,0 +1,139 @@
+import { z } from 'zod';
+
+const MAX_PG_INT = 2147483647;
+
+export const parsePositiveIntId = (raw: string | string[] | undefined): number | null => {
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (!val || !/^\d+$/.test(val)) return null;
+  const parsed = Number(val);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_PG_INT) return null;
+  return parsed;
+};
+
+export const safePriceValue = (raw: unknown): number | null => {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const digits = String(raw).replace(/[^0-9]/g, '');
+  if (!digits) return null;
+  const parsed = parseInt(digits, 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_PG_INT) return null;
+  return parsed;
+};
+
+const sanitizeOptionalHttpUrl = (val: unknown): string | null => {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed === '---') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return trimmed.slice(0, 1000);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+const optionalSafeUrl = z
+  .union([z.string(), z.null(), z.undefined()])
+  .transform((val) => sanitizeOptionalHttpUrl(val));
+
+const optionalTrimmedString = (max: number) =>
+  z.union([z.string().trim().max(max), z.number().transform((n) => String(n)), z.null(), z.undefined()])
+    .transform((v) => {
+      if (v === null || v === undefined) return null;
+      const trimmed = String(v).trim();
+      return trimmed ? trimmed : null;
+    });
+
+export const loginSchema = z.object({
+  username: z.string().trim().min(1, 'Vui lòng nhập tên tài khoản').max(64),
+  password: z.string().min(1, 'Vui lòng nhập mật khẩu').max(128),
+});
+
+export const changePasswordSchema = z.object({
+  newPassword: z
+    .string()
+    .trim()
+    .min(8, 'Mật khẩu mới phải có tối thiểu 8 ký tự')
+    .max(128, 'Mật khẩu tối đa 128 ký tự'),
+});
+
+export const customerBodySchema = z.object({
+  fullName: z.string().trim().min(1, 'Tên khách hàng là bắt buộc').max(200),
+  phone: optionalTrimmedString(30),
+  address: optionalTrimmedString(500),
+  brand: optionalTrimmedString(100),
+  model: optionalTrimmedString(150),
+  vehicleName: optionalTrimmedString(250),
+  color: optionalTrimmedString(100),
+  price: z.union([z.number(), z.string(), z.null(), z.undefined()]).optional(),
+  staffName: optionalTrimmedString(120),
+  branchName: optionalTrimmedString(120),
+  frameNumber: optionalTrimmedString(100),
+  batteryNumber: optionalTrimmedString(100),
+  imageUrl: optionalSafeUrl,
+  formTimestamp: optionalTrimmedString(100),
+});
+
+export const webhookCustomerSchema = z.object({
+  timestamp: optionalTrimmedString(100),
+  fullName: z.string().trim().min(1, 'FullName is required').max(200),
+  phone: optionalTrimmedString(30),
+  address: optionalTrimmedString(500),
+  brand: optionalTrimmedString(100),
+  model: optionalTrimmedString(150),
+  vehicleName: optionalTrimmedString(250),
+  price: z.union([z.number(), z.string(), z.null(), z.undefined()]).optional(),
+  giaBan: z.union([z.number(), z.string(), z.null(), z.undefined()]).optional(),
+  salePrice: z.union([z.number(), z.string(), z.null(), z.undefined()]).optional(),
+  staffName: optionalTrimmedString(120),
+  branchName: optionalTrimmedString(120),
+  imageUrl: optionalSafeUrl,
+  color: optionalTrimmedString(100),
+  frameNumber: optionalTrimmedString(100),
+  batteryNumber: optionalTrimmedString(100),
+});
+
+export const inventoryCreateSchema = z.object({
+  branch: z.string().trim().min(1).max(120),
+  brand: z.string().trim().min(1).max(100),
+  model: z.string().trim().min(1).max(150),
+  color: z.string().trim().min(1).max(100),
+  frame_number: z.string().trim().min(1).max(100),
+  battery_number: optionalTrimmedString(100),
+  note: optionalTrimmedString(300),
+});
+
+export const inventoryBatchImportSchema = z.object({
+  items: z.array(inventoryCreateSchema).min(1).max(1000),
+});
+
+export const inventoryTransferSchema = z.object({
+  frame_number: z.string().trim().min(1).max(100),
+  toBranch: z.string().trim().min(1).max(120),
+  note: optionalTrimmedString(300),
+});
+
+export const inventoryBatchTransferSchema = z.object({
+  ids: z.array(z.number().int().positive().max(MAX_PG_INT)).min(1).max(1000),
+  toBranch: z.string().trim().min(1).max(120),
+  note: optionalTrimmedString(300),
+});
+
+export const inventoryBatchDeleteSchema = z.object({
+  ids: z.array(z.number().int().positive().max(MAX_PG_INT)).min(1).max(1000),
+});
+
+export const branchTargetSchema = z.object({
+  month_year: z.string().regex(/^\d{4}-\d{2}$/, 'Tháng không hợp lệ (YYYY-MM)'),
+  targets: z
+    .array(
+      z.object({
+        branch: z.string().trim().min(1).max(120),
+        target_vehicles: z.number().int().min(0).max(99999),
+      })
+    )
+    .min(1)
+    .max(50),
+});

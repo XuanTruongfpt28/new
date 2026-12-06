@@ -1,33 +1,86 @@
 import express, { Request, Response } from 'express';
 import cors from 'cors';
-import { PrismaClient } from '@prisma/client';
+import prisma from './config/database';
+import authRoutes from './routes/authRoutes';
+import inventoryRoutes from './routes/inventoryRoutes';
+import analyticsRoutes from './routes/analyticsRoutes';
+import {
+  AuthenticatedRequest,
+  requireAdmin,
+  requireAuth,
+  verifyWebhookSecret,
+} from './middlewares/auth';
+import {
+  corsOriginValidator,
+  createRateLimiter,
+  securityHeaders,
+} from './middlewares/security';
+import { errorHandler } from './middlewares/errorHandler';
+import { logServerActivity } from './utils/activityLogger';
+import {
+  customerBodySchema,
+  parsePositiveIntId,
+  safePriceValue,
+  webhookCustomerSchema,
+} from './utils/validation';
 
-const prisma = new PrismaClient();
 const app = express();
 
-// 1. Cấu hình CORS
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use(securityHeaders);
 app.use(
   cors({
-    origin: '*',
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    origin: corsOriginValidator,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Webhook-Secret'],
   })
 );
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
-// 2. Health check route
+const apiRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 180,
+  message: 'Quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.',
+});
+
+app.use('/api', (req, res, next) => {
+  // Webhook uses verifyWebhookSecret with failed-attempt throttling so Apps Script batch syncs are not blocked
+  if (req.path === '/customers/webhook') {
+    return next();
+  }
+  return apiRateLimiter(req, res, next);
+});
+
+// Health check route
 app.get('/', (_req: Request, res: Response) => {
   res.json({ message: 'Xe Dien Thanh Tuoi Backend is running!' });
 });
 
-// 3. Lấy danh sách khách hàng
-app.get('/api/customers', async (_req: Request, res: Response) => {
+// Auth, Inventory & Analytics routes
+app.use('/api/auth', authRoutes);
+app.use('/api/inventory', inventoryRoutes);
+app.use('/api/analytics', analyticsRoutes);
+
+// Lấy danh sách khách hàng (có phân trang, yêu cầu đăng nhập)
+app.get('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
+    const rawLimit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 5000;
+    const rawPage = typeof req.query.page === 'string' ? parseInt(req.query.page, 10) : 1;
+
+    const take = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 10000) : 5000;
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const skip = (page - 1) * take;
+
     const customers = await prisma.customer.findMany({
       orderBy: { id: 'desc' },
+      take,
+      skip,
     });
+
     return res.status(200).json({
       success: true,
       data: customers,
@@ -38,8 +91,16 @@ app.get('/api/customers', async (_req: Request, res: Response) => {
   }
 });
 
-// 4. Thêm khách hàng thủ công từ Dashboard
-app.post('/api/customers', async (req: Request, res: Response) => {
+// Thêm khách hàng thủ công từ Dashboard (yêu cầu đăng nhập)
+app.post('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = customerBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Dữ liệu khách hàng không hợp lệ',
+    });
+  }
+
   try {
     const {
       fullName,
@@ -56,44 +117,88 @@ app.post('/api/customers', async (req: Request, res: Response) => {
       batteryNumber,
       imageUrl,
       formTimestamp,
-    } = req.body;
+    } = parsed.data;
 
-    const fullVehicle = vehicleName || [brand, model].filter(Boolean).join(' ');
+    const fullVehicle = vehicleName || [brand, model].filter(Boolean).join(' ') || null;
+    const safePrice = safePriceValue(price);
 
     const newCustomer = await prisma.customer.create({
       data: {
         fullName,
-        phone: phone ? String(phone) : null,
-        address: address || null,
-        vehicleName: fullVehicle || null,
-        color: color || null,
-        price: price ? parseInt(String(price), 10) : null,
-        staffName: staffName || null,
-        branchName: branchName || null,
-        frameNumber: frameNumber || null,
-        batteryNumber: batteryNumber || null,
+        phone,
+        address,
+        vehicleName: fullVehicle,
+        color,
+        price: safePrice,
+        staffName,
+        branchName,
+        frameNumber,
+        batteryNumber,
         imageUrl: imageUrl || null,
         formTimestamp: formTimestamp || new Date().toLocaleDateString('vi-VN'),
       },
     });
 
-    return res.status(201).json({ success: true, data: newCustomer });
+    const branch = branchName || req.user?.branch || 'Chợ Mới';
+    await logServerActivity({
+      actionType: 'SALE',
+      description: `Bán xe [${brand || ''} ${model || ''}] - Khách: [${fullName}] - Số khung: [${frameNumber || 'N/A'}] - Chi nhánh: [${branch}]`,
+      user: req.user,
+      req,
+    });
+
+    let inventorySoldSynced = false;
+    if (frameNumber) {
+      const invRows = await prisma.$queryRaw<{ id: number; brand: string; model: string; color: string }[]>`
+        SELECT "id", "brand", "model", "color"
+        FROM "Inventory"
+        WHERE "frame_number" = ${frameNumber}
+        LIMIT 1
+      `;
+      const invItem = invRows[0];
+      if (invItem) {
+        await prisma.$transaction([
+          prisma.$executeRaw`
+            UPDATE "Inventory"
+            SET "status" = 'sold', "updated_at" = NOW()
+            WHERE "id" = ${invItem.id}
+          `,
+          prisma.$executeRaw`
+            INSERT INTO "InventoryLog" ("type", "brand", "model", "color", "quantity", "from_branch", "note", "created_by")
+            VALUES ('sale', ${invItem.brand}, ${invItem.model}, ${invItem.color}, 1, ${branch}, ${`Bán xe số khung: ${frameNumber} cho khách ${fullName}`}, ${req.user?.fullName || 'Nhân viên'})
+          `,
+        ]);
+        inventorySoldSynced = true;
+      }
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: newCustomer,
+      inventorySoldSynced,
+    });
   } catch (error) {
     console.error('Error creating customer:', error);
     return res.status(500).json({ success: false, message: 'Internal Server Error' });
   }
 });
 
-// 5. Cập nhật thông tin khách hàng
-app.put('/api/customers/:id', async (req: Request, res: Response) => {
+// Cập nhật thông tin khách hàng (yêu cầu đăng nhập)
+app.put('/api/customers/:id', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const customerId = parsePositiveIntId(req.params.id);
+  if (!customerId) {
+    return res.status(400).json({ success: false, message: 'Invalid ID' });
+  }
+
+  const parsed = customerBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Dữ liệu cập nhật không hợp lệ',
+    });
+  }
+
   try {
-    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const customerId = parseInt(rawId, 10);
-
-    if (isNaN(customerId)) {
-      return res.status(400).json({ success: false, message: 'Invalid ID' });
-    }
-
     const {
       fullName,
       phone,
@@ -107,45 +212,70 @@ app.put('/api/customers/:id', async (req: Request, res: Response) => {
       branchName,
       frameNumber,
       batteryNumber,
-    } = req.body;
+    } = parsed.data;
 
-    const fullVehicle = vehicleName || [brand, model].filter(Boolean).join(' ');
+    const fullVehicle = vehicleName || [brand, model].filter(Boolean).join(' ') || null;
+    const safePrice = safePriceValue(price);
 
     const updatedCustomer = await prisma.customer.update({
       where: { id: customerId },
       data: {
         fullName,
-        phone: phone ? String(phone) : null,
-        address: address || null,
-        vehicleName: fullVehicle || null,
-        color: color || null,
-        price: price ? parseInt(String(price), 10) : null,
-        staffName: staffName || null,
-        branchName: branchName || null,
-        frameNumber: frameNumber || null,
-        batteryNumber: batteryNumber || null,
+        phone,
+        address,
+        vehicleName: fullVehicle,
+        color,
+        price: safePrice,
+        staffName,
+        branchName,
+        frameNumber,
+        batteryNumber,
       },
     });
 
+    await logServerActivity({
+      actionType: 'STATUS_CHANGE',
+      description: `Sửa thông tin khách hàng: [${fullName}] - SĐT: [${phone || 'N/A'}]`,
+      user: req.user,
+      req,
+    });
+
     return res.status(200).json({ success: true, data: updatedCustomer });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 'P2025') {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy khách hàng' });
+    }
     console.error('Error updating customer:', error);
     return res.status(500).json({ success: false, message: 'Internal Server Error' });
   }
 });
 
-// 6. Xóa khách hàng
-app.delete('/api/customers/:id', async (req: Request, res: Response) => {
-  try {
-    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const customerId = parseInt(rawId, 10);
+// Xóa khách hàng (chỉ Admin)
+app.delete('/api/customers/:id', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const customerId = parsePositiveIntId(req.params.id);
+  if (!customerId) {
+    return res.status(400).json({ success: false, message: 'Invalid ID' });
+  }
 
-    if (isNaN(customerId)) {
-      return res.status(400).json({ success: false, message: 'Invalid ID' });
+  try {
+    const targetCustomer = await prisma.customer.findUnique({
+      where: { id: customerId },
+      select: { id: true, fullName: true, phone: true },
+    });
+
+    if (!targetCustomer) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy khách hàng' });
     }
 
     await prisma.customer.delete({
       where: { id: customerId },
+    });
+
+    await logServerActivity({
+      actionType: 'DELETE',
+      description: `Xóa hồ sơ khách hàng: [${targetCustomer.fullName || customerId}] - SĐT: [${targetCustomer.phone || 'N/A'}]`,
+      user: req.user,
+      req,
     });
 
     return res.status(200).json({ success: true, message: 'Deleted successfully' });
@@ -155,54 +285,67 @@ app.delete('/api/customers/:id', async (req: Request, res: Response) => {
   }
 });
 
-// 7. Webhook nhận dữ liệu từ Google Apps Script
-app.post('/api/customers/webhook', async (req: Request, res: Response) => {
-  try {
-    const {
-      timestamp,
-      fullName,
-      phone,
-      address,
-      brand,
-      model,
-      price,
-      staffName,
-      branchName,
-      imageUrl,
-      color,
-      frameNumber,
-      batteryNumber,
-    } = req.body;
-
-    if (!fullName) {
-      return res.status(400).json({ success: false, message: 'FullName is required' });
+// Webhook nhận dữ liệu từ Google Apps Script (bắt buộc X-Webhook-Secret)
+app.post(
+  '/api/customers/webhook',
+  verifyWebhookSecret,
+  async (req: Request, res: Response) => {
+    const parsed = webhookCustomerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: parsed.error.issues[0]?.message || 'Invalid webhook payload',
+      });
     }
 
-    const fullVehicle = [brand, model].filter(Boolean).join(' ');
-    const parsedPrice = price ? parseInt(String(price).replace(/[^0-9]/g, ''), 10) : null;
-
-    const newCustomer = await prisma.customer.create({
-      data: {
+    try {
+      const {
+        timestamp,
         fullName,
-        phone: phone ? String(phone) : null,
-        address: address || null,
-        vehicleName: fullVehicle || null,
-        color: color || null,
-        price: isNaN(parsedPrice as number) ? null : parsedPrice,
-        staffName: staffName || null,
-        branchName: branchName || null,
-        imageUrl: imageUrl || null,
-        frameNumber: frameNumber || null,
-        batteryNumber: batteryNumber || null,
-        formTimestamp: timestamp || '',
-      },
-    });
+        phone,
+        address,
+        brand,
+        model,
+        vehicleName,
+        price,
+        giaBan,
+        salePrice,
+        staffName,
+        branchName,
+        imageUrl,
+        color,
+        frameNumber,
+        batteryNumber,
+      } = parsed.data;
 
-    return res.status(201).json({ success: true, data: newCustomer });
-  } catch (error) {
-    console.error('Error processing webhook:', error);
-    return res.status(500).json({ success: false, message: 'Internal Server Error' });
+      const fullVehicle = [brand, model].filter(Boolean).join(' ').trim() || vehicleName || null;
+      const parsedPrice = safePriceValue(price ?? giaBan ?? salePrice);
+
+      const newCustomer = await prisma.customer.create({
+        data: {
+          fullName,
+          phone,
+          address,
+          vehicleName: fullVehicle,
+          color,
+          price: parsedPrice,
+          staffName,
+          branchName,
+          imageUrl: imageUrl || null,
+          frameNumber,
+          batteryNumber,
+          formTimestamp: timestamp || '',
+        },
+      });
+
+      return res.status(201).json({ success: true, data: newCustomer });
+    } catch (error) {
+      console.error('Error processing webhook:', error);
+      return res.status(500).json({ success: false, message: 'Internal Server Error' });
+    }
   }
-});
+);
+
+app.use(errorHandler);
 
 export default app;

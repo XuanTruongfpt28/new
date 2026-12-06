@@ -6,13 +6,16 @@ import {
   updateBranch,
   deleteBranch,
 } from '../controllers/branchController';
+import { requireAdmin, requireAuth } from '../middlewares/auth';
 
 const router = Router();
 
-router.post('/', createBranch);
+router.use(requireAuth);
+
+router.post('/', requireAdmin, createBranch);
 router.get('/', getAllBranches);
 router.get('/:id', getBranchById);
-router.put('/:id', updateBranch);
-router.delete('/:id', deleteBranch);
+router.put('/:id', requireAdmin, updateBranch);
+router.delete('/:id', requireAdmin, deleteBranch);
 
 export default router;

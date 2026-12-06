@@ -1,21 +1,19 @@
 import { Router } from 'express';
-import { 
-  createCustomerFromGoogleForm, 
+import {
+  createCustomerFromGoogleForm,
   createCustomerManual,
   updateCustomer,
   deleteCustomer,
-  getCustomers, 
-  resetAllCustomers 
+  getCustomers,
 } from '../controllers/customerController';
+import { requireAdmin, requireAuth, verifyWebhookSecret } from '../middlewares/auth';
 
 const router = Router();
 
-router.get('/', getCustomers);
-router.post('/', createCustomerManual);
-router.put('/:id', updateCustomer);
-router.delete('/:id', deleteCustomer);
-router.post('/webhook', createCustomerFromGoogleForm);
-router.get('/reset-all', resetAllCustomers);
-router.delete('/reset-all', resetAllCustomers);
+router.get('/', requireAuth, getCustomers);
+router.post('/', requireAuth, createCustomerManual);
+router.put('/:id', requireAuth, updateCustomer);
+router.delete('/:id', requireAuth, requireAdmin, deleteCustomer);
+router.post('/webhook', verifyWebhookSecret, createCustomerFromGoogleForm);
 
 export default router;
