@@ -3,6 +3,7 @@ import { Request, Response, NextFunction } from 'express';
 
 const DEFAULT_DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173'];
 const DEFAULT_PROD_ORIGINS = ['https://xedienthanhtuoigiaodien.vercel.app'];
+const PROJECT_PREVIEW_ORIGIN_REGEX = /^https:\/\/xedienthanhtuoigiaodien-[a-z0-9-]+-xedienthanhtuoi\.vercel\.app$/i;
 
 const normalizeOrigin = (origin: string): string => origin.trim().replace(/\/+$/, '');
 
@@ -46,8 +47,9 @@ export const corsOriginValidator = (
     return callback(null, true);
   }
 
+  const normalized = normalizeOrigin(origin);
   const allowedOrigins = getAllowedOrigins();
-  if (allowedOrigins.includes(normalizeOrigin(origin))) {
+  if (allowedOrigins.includes(normalized) || PROJECT_PREVIEW_ORIGIN_REGEX.test(normalized)) {
     return callback(null, true);
   }
 

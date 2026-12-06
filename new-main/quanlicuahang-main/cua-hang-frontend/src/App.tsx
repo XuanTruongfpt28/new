@@ -536,8 +536,12 @@ export default function App() {
         return;
       }
     } catch (err: any) {
-      const serverMsg = err?.response?.data?.message;
-      message.error(serverMsg || 'Tên tài khoản hoặc mật khẩu không chính xác!');
+      if (!err?.response) {
+        message.error('Không thể kết nối máy chủ (lỗi mạng hoặc CORS)!');
+      } else {
+        const serverMsg = err?.response?.data?.message;
+        message.error(serverMsg || 'Tên tài khoản hoặc mật khẩu không chính xác!');
+      }
       setAuthLoading(false);
       return;
     }
