@@ -35,11 +35,14 @@ const sanitizeOptionalHttpUrl = (val: unknown): string | null => {
 };
 
 const optionalSafeUrl = z
-  .union([z.string(), z.null(), z.undefined()])
+  .union([z.string(), z.null()])
+  .optional()
   .transform((val) => sanitizeOptionalHttpUrl(val));
 
 const optionalTrimmedString = (max: number) =>
-  z.union([z.string().trim().max(max), z.number().transform((n) => String(n)), z.null(), z.undefined()])
+  z
+    .union([z.string().trim().max(max), z.number().transform((n) => String(n)), z.null()])
+    .optional()
     .transform((v) => {
       if (v === null || v === undefined) return null;
       const trimmed = String(v).trim();
