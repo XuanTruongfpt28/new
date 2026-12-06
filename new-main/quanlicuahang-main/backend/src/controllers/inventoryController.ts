@@ -30,23 +30,33 @@ const cleanFrameStr = (str?: string | null): string => {
   return str.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().trim();
 };
 
-export const getInventoryOverview = async (_req: AuthenticatedRequest, res: Response) => {
+export const getInventoryOverview = async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const [items, logs] = await Promise.all([
-      prisma.$queryRaw<InventoryRow[]>`
-        SELECT * FROM "Inventory"
-        ORDER BY "id" DESC
-      `,
-      prisma.$queryRaw<Record<string, unknown>[]>`
-        SELECT * FROM "InventoryLog"
-        ORDER BY "created_at" DESC
-        LIMIT 100
-      `,
-    ]);
+    const includeLogs = req.query.includeLogs !== '0';
+
+    const itemsPromise = prisma.$queryRaw<InventoryRow[]>`
+      SELECT "id", "frame_number", "battery_number", "branch", "brand", "model", "color", "status", "imported_at", "updated_at"
+      FROM "Inventory"
+      ORDER BY "id" DESC
+    `;
+
+    const logsPromise = includeLogs
+      ? prisma.$queryRaw<Record<string, unknown>[]>`
+          SELECT "id", "type", "brand", "model", "color", "from_branch", "to_branch", "note", "created_by", "created_at"
+          FROM "InventoryLog"
+          ORDER BY "created_at" DESC
+          LIMIT 50
+        `
+      : Promise.resolve(null);
+
+    const [items, logs] = await Promise.all([itemsPromise, logsPromise]);
 
     return res.status(200).json({
       success: true,
-      data: { items: toJsonSafe(items), logs: toJsonSafe(logs) },
+      data: {
+        items: toJsonSafe(items),
+        logs: logs ? toJsonSafe(logs) : undefined,
+      },
     });
   } catch (error) {
     console.error('Error loading inventory:', error);

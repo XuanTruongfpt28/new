@@ -74,9 +74,10 @@ export const upsertBranchTargets = async (req: AuthenticatedRequest, res: Respon
 export const getActivityLogs = async (_req: AuthenticatedRequest, res: Response) => {
   try {
     const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
-      SELECT * FROM "ActivityLog"
+      SELECT "id", "created_at", "username", "full_name", "branch", "action_type", "description"
+      FROM "ActivityLog"
       ORDER BY "created_at" DESC
-      LIMIT 300
+      LIMIT 150
     `;
     return res.status(200).json({ success: true, data: toJsonSafe(rows) });
   } catch (error) {

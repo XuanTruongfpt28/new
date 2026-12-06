@@ -111,13 +111,19 @@ export const InventoryManagement = ({ currentUser }: InventoryManagementProps) =
   const [transferForm] = Form.useForm();
   const [batchTransferForm] = Form.useForm();
 
-  const fetchData = async () => {
+  const [activeSubTab, setActiveSubTab] = useState<string>('stock');
+  const [logsLoaded, setLogsLoaded] = useState(false);
+
+  const fetchData = async (withLogs = activeSubTab === 'logs') => {
     setLoading(true);
     try {
-      const res = await inventoryService.getAll();
+      const res = await inventoryService.getAll(withLogs);
       if (res.data?.success && res.data.data) {
         setVehicleList(res.data.data.items || []);
-        setLogList(res.data.data.logs || []);
+        if (Array.isArray(res.data.data.logs)) {
+          setLogList(res.data.data.logs);
+          setLogsLoaded(true);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -128,7 +134,7 @@ export const InventoryManagement = ({ currentUser }: InventoryManagementProps) =
   };
 
   useEffect(() => {
-    fetchData();
+    fetchData(false);
   }, []);
 
   const handleSyncSoldStatus = async (showSuccessMsg = true) => {
@@ -613,6 +619,13 @@ const filteredVehicles = useMemo(() => {
 
       <Tabs
         type="card"
+        activeKey={activeSubTab}
+        onChange={(key) => {
+          setActiveSubTab(key);
+          if (key === 'logs' && !logsLoaded) {
+            fetchData(true);
+          }
+        }}
         items={[
           {
             key: 'stock',
@@ -659,7 +672,7 @@ const filteredVehicles = useMemo(() => {
                       style={{ width: 240 }}
                       allowClear
                     />
-                    <Button icon={<ReloadOutlined />} onClick={fetchData} loading={loading}>
+                    <Button icon={<ReloadOutlined />} onClick={() => fetchData(activeSubTab === 'logs')} loading={loading}>
                       Tải lại
                     </Button>
                     <Button

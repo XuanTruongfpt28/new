@@ -79,6 +79,21 @@ app.get('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: Re
       orderBy: { id: 'desc' },
       take,
       skip,
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        address: true,
+        vehicleName: true,
+        color: true,
+        price: true,
+        staffName: true,
+        branchName: true,
+        frameNumber: true,
+        batteryNumber: true,
+        formTimestamp: true,
+        createdAt: true,
+      },
     });
 
     return res.status(200).json({

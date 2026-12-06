@@ -67,7 +67,7 @@ export const customerService = {
 };
 
 export const inventoryService = {
-  getAll: () => api.get('/inventory'),
+  getAll: (includeLogs = true) => api.get('/inventory', { params: { includeLogs: includeLogs ? '1' : '0' } }),
   create: (data: any) => api.post('/inventory', data),
   batchImport: (items: any[]) => api.post('/inventory/batch-import', { items }),
   syncSold: () => api.post('/inventory/sync-sold'),

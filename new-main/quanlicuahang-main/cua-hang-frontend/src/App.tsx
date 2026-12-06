@@ -734,15 +734,14 @@ export default function App() {
     const hideLoading = message.loading('Đang tải toàn bộ dữ liệu để xuất Excel...', 0);
 
     try {
-      let allCustomers: Customer[] = [];
-      const response = await customerService.getAll(10000);
-
-      if (response.data && response.data.success && Array.isArray(response.data.data)) {
-        allCustomers = response.data.data;
-      } else if (Array.isArray(response.data)) {
-        allCustomers = response.data;
-      } else {
-        allCustomers = [...customers];
+      let allCustomers: Customer[] = customers;
+      if (allCustomers.length === 0) {
+        const response = await customerService.getAll(10000);
+        if (response.data && response.data.success && Array.isArray(response.data.data)) {
+          allCustomers = response.data.data;
+        } else if (Array.isArray(response.data)) {
+          allCustomers = response.data;
+        }
       }
 
       let filtered = [...allCustomers];
