@@ -2,6 +2,7 @@ import { Response } from 'express';
 import prisma from '../config/database';
 import { AuthenticatedRequest } from '../middlewares/auth';
 import { logServerActivity } from '../utils/activityLogger';
+import { toJsonSafe } from '../utils/jsonSafe';
 import { branchTargetSchema } from '../utils/validation';
 
 interface BranchTargetRow {
@@ -23,7 +24,7 @@ export const getBranchTargets = async (req: AuthenticatedRequest, res: Response)
       WHERE "month_year" = ${month}
     `;
 
-    return res.status(200).json({ success: true, data: rows });
+    return res.status(200).json({ success: true, data: toJsonSafe(rows) });
   } catch (error) {
     console.error('Error fetching branch targets:', error);
     return res.status(500).json({ success: false, message: 'Không thể tải chỉ tiêu doanh số' });
@@ -77,7 +78,7 @@ export const getActivityLogs = async (_req: AuthenticatedRequest, res: Response)
       ORDER BY "created_at" DESC
       LIMIT 300
     `;
-    return res.status(200).json({ success: true, data: rows });
+    return res.status(200).json({ success: true, data: toJsonSafe(rows) });
   } catch (error) {
     console.error('Error fetching activity logs:', error);
     return res.status(500).json({ success: false, message: 'Không thể tải nhật ký thao tác' });

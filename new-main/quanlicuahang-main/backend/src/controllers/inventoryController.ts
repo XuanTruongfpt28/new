@@ -2,6 +2,7 @@ import { Response } from 'express';
 import prisma from '../config/database';
 import { AuthenticatedRequest } from '../middlewares/auth';
 import { logServerActivity } from '../utils/activityLogger';
+import { toJsonSafe } from '../utils/jsonSafe';
 import {
   inventoryBatchDeleteSchema,
   inventoryBatchImportSchema,
@@ -45,7 +46,7 @@ export const getInventoryOverview = async (_req: AuthenticatedRequest, res: Resp
 
     return res.status(200).json({
       success: true,
-      data: { items, logs },
+      data: { items: toJsonSafe(items), logs: toJsonSafe(logs) },
     });
   } catch (error) {
     console.error('Error loading inventory:', error);
@@ -285,7 +286,7 @@ export const batchTransferInventory = async (req: AuthenticatedRequest, res: Res
 
   try {
     const items = await prisma.$queryRaw<InventoryRow[]>`
-      SELECT * FROM "Inventory" WHERE "id" = ANY(${ids}::int[])
+      SELECT * FROM "Inventory" WHERE "id" = ANY(${ids}::bigint[])
     `;
 
     if (items.length === 0) {
@@ -383,7 +384,7 @@ export const batchDeleteInventory = async (req: AuthenticatedRequest, res: Respo
 
   try {
     const items = await prisma.$queryRaw<InventoryRow[]>`
-      SELECT * FROM "Inventory" WHERE "id" = ANY(${ids}::int[])
+      SELECT * FROM "Inventory" WHERE "id" = ANY(${ids}::bigint[])
     `;
     if (items.length === 0) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy xe nào để xóa' });
@@ -391,7 +392,7 @@ export const batchDeleteInventory = async (req: AuthenticatedRequest, res: Respo
 
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`
-        DELETE FROM "Inventory" WHERE "id" = ANY(${ids}::int[])
+        DELETE FROM "Inventory" WHERE "id" = ANY(${ids}::bigint[])
       `;
       for (const item of items) {
         await tx.$executeRaw`
