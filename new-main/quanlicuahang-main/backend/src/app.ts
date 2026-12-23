@@ -17,6 +17,7 @@ import {
 } from './middlewares/security';
 import { errorHandler } from './middlewares/errorHandler';
 import { logServerActivity } from './utils/activityLogger';
+import { cleanFrameStr, isBatteryOnlyOrder, tryDeductInventoryByFrame } from './utils/inventorySync';
 import {
   customerBodySchema,
   parsePositiveIntId,
@@ -75,30 +76,69 @@ app.get('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: Re
     const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
     const skip = (page - 1) * take;
 
-    const customers = await prisma.customer.findMany({
-      orderBy: { id: 'desc' },
-      take,
-      skip,
-      select: {
-        id: true,
-        fullName: true,
-        phone: true,
-        address: true,
-        vehicleName: true,
-        color: true,
-        price: true,
-        staffName: true,
-        branchName: true,
-        frameNumber: true,
-        batteryNumber: true,
-        formTimestamp: true,
-        createdAt: true,
-      },
+    const [customers, inventoryRows] = await Promise.all([
+      prisma.customer.findMany({
+        orderBy: { id: 'desc' },
+        take,
+        skip,
+        select: {
+          id: true,
+          fullName: true,
+          phone: true,
+          address: true,
+          vehicleName: true,
+          color: true,
+          price: true,
+          staffName: true,
+          branchName: true,
+          frameNumber: true,
+          batteryNumber: true,
+          formTimestamp: true,
+          createdAt: true,
+        },
+      }),
+      prisma.$queryRaw<{ frame_number: string | null }[]>`
+        SELECT "frame_number" FROM "Inventory"
+      `,
+    ]);
+
+    const inventoryFrameSet = new Set<string>();
+    for (const row of inventoryRows) {
+      const clean = cleanFrameStr(row.frame_number);
+      if (clean && clean.length >= 5) {
+        inventoryFrameSet.add(clean);
+      }
+    }
+
+    const enrichedCustomers = customers.map((customer) => {
+      if (isBatteryOnlyOrder({ vehicleName: customer.vehicleName })) {
+        return {
+          ...customer,
+          frameNeedsCheck: false,
+          frameCheckStatus: 'not_applicable' as const,
+        };
+      }
+
+      const clean = cleanFrameStr(customer.frameNumber);
+      if (!clean || clean.length < 5) {
+        return {
+          ...customer,
+          frameNeedsCheck: true,
+          frameCheckStatus: 'missing_frame' as const,
+        };
+      }
+
+      const matched = inventoryFrameSet.has(clean);
+      return {
+        ...customer,
+        frameNeedsCheck: !matched,
+        frameCheckStatus: matched ? ('matched' as const) : ('not_in_inventory' as const),
+      };
     });
 
     return res.status(200).json({
       success: true,
-      data: customers,
+      data: enrichedCustomers,
     });
   } catch (error) {
     console.error('Error fetching customers:', error);
@@ -162,35 +202,22 @@ app.post('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: R
       req,
     });
 
-    let inventorySoldSynced = false;
-    if (frameNumber) {
-      const invRows = await prisma.$queryRaw<{ id: number; brand: string; model: string; color: string }[]>`
-        SELECT "id", "brand", "model", "color"
-        FROM "Inventory"
-        WHERE "frame_number" = ${frameNumber}
-        LIMIT 1
-      `;
-      const invItem = invRows[0];
-      if (invItem) {
-        await prisma.$transaction([
-          prisma.$executeRaw`
-            UPDATE "Inventory"
-            SET "status" = 'sold', "updated_at" = NOW()
-            WHERE "id" = ${invItem.id}
-          `,
-          prisma.$executeRaw`
-            INSERT INTO "InventoryLog" ("type", "brand", "model", "color", "quantity", "from_branch", "note", "created_by")
-            VALUES ('sale', ${invItem.brand}, ${invItem.model}, ${invItem.color}, 1, ${branch}, ${`Bán xe số khung: ${frameNumber} cho khách ${fullName}`}, ${req.user?.fullName || 'Nhân viên'})
-          `,
-        ]);
-        inventorySoldSynced = true;
-      }
-    }
+    const syncResult = await tryDeductInventoryByFrame({
+      frameNumber,
+      fullName,
+      branch,
+      actorName: req.user?.fullName || 'Nhân viên',
+      vehicleName: fullVehicle,
+      brand,
+      model,
+    });
 
     return res.status(201).json({
       success: true,
       data: newCustomer,
-      inventorySoldSynced,
+      inventoryMatched: syncResult.matched,
+      inventorySoldSynced: syncResult.deducted,
+      frameNeedsCheck: !syncResult.matched,
     });
   } catch (error) {
     console.error('Error creating customer:', error);
@@ -255,7 +282,23 @@ app.put('/api/customers/:id', requireAuth, async (req: AuthenticatedRequest, res
       req,
     });
 
-    return res.status(200).json({ success: true, data: updatedCustomer });
+    const syncResult = await tryDeductInventoryByFrame({
+      frameNumber,
+      fullName,
+      branch: branchName || req.user?.branch || 'Chợ Mới',
+      actorName: req.user?.fullName || 'Nhân viên',
+      vehicleName: fullVehicle,
+      brand,
+      model,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: updatedCustomer,
+      inventoryMatched: syncResult.matched,
+      inventorySoldSynced: syncResult.deducted,
+      frameNeedsCheck: !syncResult.matched,
+    });
   } catch (error: any) {
     if (error?.code === 'P2025') {
       return res.status(404).json({ success: false, message: 'Không tìm thấy khách hàng' });
@@ -353,7 +396,23 @@ app.post(
         },
       });
 
-      return res.status(201).json({ success: true, data: newCustomer });
+      const syncResult = await tryDeductInventoryByFrame({
+        frameNumber,
+        fullName,
+        branch: branchName || 'Chợ Mới',
+        actorName: staffName || 'Google Form',
+        vehicleName: fullVehicle,
+        brand,
+        model,
+      });
+
+      return res.status(201).json({
+        success: true,
+        data: newCustomer,
+        inventoryMatched: syncResult.matched,
+        inventorySoldSynced: syncResult.deducted,
+        frameNeedsCheck: !syncResult.matched,
+      });
     } catch (error) {
       console.error('Error processing webhook:', error);
       return res.status(500).json({ success: false, message: 'Internal Server Error' });

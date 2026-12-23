@@ -17,6 +17,7 @@ import {
   Select,
   Radio,
   Tabs,
+  Tooltip,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -88,6 +89,8 @@ export interface Customer {
   ngay_mua?: string;
   created_at?: string;
   createdAt?: string;
+  frameNeedsCheck?: boolean;
+  frameCheckStatus?: 'matched' | 'not_in_inventory' | 'missing_frame' | 'not_applicable';
   [key: string]: any;
 }
 
@@ -457,6 +460,7 @@ export default function App() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [searchText, setSearchText] = useState<string>('');
+  const [onlyFrameIssues, setOnlyFrameIssues] = useState<boolean>(false);
 
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -696,18 +700,25 @@ export default function App() {
   const handleFormSubmit = async (values: any) => {
     setSubmitting(true);
     try {
-      if (editingCustomer && editingCustomer.id) {
-        await customerService.update(editingCustomer.id, values);
-        message.success('Cập nhật thành công!');
-      } else {
-        const res = await customerService.create(values);
-        message.success('Thêm mới thành công!');
+      const isEdit = Boolean(editingCustomer && editingCustomer.id);
+      const res = isEdit
+        ? await customerService.update(editingCustomer!.id!, values)
+        : await customerService.create(values);
 
-        const frameNum = (values.frameNumber || '').trim();
-        if (res.data?.inventorySoldSynced && frameNum) {
-          message.info(`Đã cập nhật xe số khung [${frameNum}] sang trạng thái ĐÃ BÁN.`);
-        }
+      message.success(isEdit ? 'Cập nhật thành công!' : 'Thêm mới thành công!');
+
+      const frameNum = (values.frameNumber || '').trim();
+      if (res.data?.inventorySoldSynced && frameNum) {
+        message.info(`Đã trừ kho: cập nhật xe số khung [${frameNum}] sang trạng thái ĐÃ BÁN.`);
+      } else if (res.data?.frameNeedsCheck) {
+        message.warning(
+          frameNum
+            ? `Số khung [${frameNum}] chưa có trong kho hoặc nhập sai! Đã đánh dấu chấm đỏ để kiểm tra lại.`
+            : 'Chưa có số khung xe hợp lệ trong kho! Đã đánh dấu chấm đỏ để kiểm tra lại.',
+          5
+        );
       }
+
       setIsModalOpen(false);
       form.resetFields();
       fetchCustomers();
@@ -831,7 +842,16 @@ export default function App() {
     }
   };
 
+  const frameIssueCount = useMemo(
+    () => customers.filter((item) => item.frameNeedsCheck).length,
+    [customers]
+  );
+
   const filteredCustomers = customers.filter((item) => {
+    if (onlyFrameIssues && !item.frameNeedsCheck) {
+      return false;
+    }
+
     const searchLower = searchText.toLowerCase();
     const fullVehicleName = extractVehicleInfo(item);
     const name = item.fullName || item.ho_ten || '';
@@ -884,12 +904,36 @@ export default function App() {
       title: 'KHÁCH HÀNG',
       dataIndex: 'fullName',
       key: 'fullName',
-      render: (_: any, record: Customer) => (
-        <span style={{ fontWeight: 600, color: '#1f1f1f' }}>
-          {record.fullName || record.ho_ten || '---'}
-        </span>
-      ),
-      width: 170,
+      render: (_: any, record: Customer) => {
+        const warningText =
+          record.frameCheckStatus === 'missing_frame'
+            ? 'Thiếu số khung xe — Yêu cầu kiểm tra lại!'
+            : 'Số khung chưa có trong kho hoặc nhập sai — Yêu cầu kiểm tra lại!';
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {record.frameNeedsCheck && (
+              <Tooltip title={warningText}>
+                <span
+                  aria-label={warningText}
+                  style={{
+                    width: 9,
+                    height: 9,
+                    minWidth: 9,
+                    borderRadius: '50%',
+                    backgroundColor: '#ff4d4f',
+                    boxShadow: '0 0 0 2px rgba(255, 77, 79, 0.22)',
+                    display: 'inline-block',
+                  }}
+                />
+              </Tooltip>
+            )}
+            <span style={{ fontWeight: 600, color: '#1f1f1f' }}>
+              {record.fullName || record.ho_ten || '---'}
+            </span>
+          </div>
+        );
+      },
+      width: 185,
     },
     {
       title: 'SỐ ĐIỆN THOẠI',
@@ -945,9 +989,40 @@ export default function App() {
       key: 'frameNumber',
       render: (_: any, record: Customer) => {
         const frameVal = record.frameNumber || record.so_khung;
+        if (record.frameNeedsCheck) {
+          const tip =
+            record.frameCheckStatus === 'missing_frame'
+              ? 'Chưa có số khung — Yêu cầu kiểm tra lại!'
+              : 'Số khung chưa có trong kho hoặc nhập sai — Yêu cầu kiểm tra lại!';
+          return (
+            <Tooltip title={tip}>
+              <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                {frameVal ? (
+                  <Text
+                    code
+                    style={{
+                      color: '#cf1322',
+                      backgroundColor: '#fff1f0',
+                      borderColor: '#ffa39e',
+                      fontWeight: 600,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {frameVal}
+                  </Text>
+                ) : (
+                  <Text type="danger" strong>---</Text>
+                )}
+                <span style={{ fontSize: 11, color: '#ff4d4f', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                  ● Kiểm tra lại SK
+                </span>
+              </div>
+            </Tooltip>
+          );
+        }
         return frameVal ? <Text code style={{ color: '#d46b08', fontWeight: 600, whiteSpace: 'nowrap' }}>{frameVal}</Text> : <Text type="secondary">---</Text>;
       },
-      width: 110,
+      width: 135,
       align: 'center',
     },
     {
@@ -1177,7 +1252,7 @@ export default function App() {
       ),
       children: (
         <div style={{ width: '100%', overflowX: 'hidden' }}>
-          <div style={{ marginBottom: 16 }}>
+          <div style={{ marginBottom: 16, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <Input
               placeholder="Tìm theo tên khách, SĐT, địa chỉ, màu sắc, tên xe, Số Khung, Số Acquy hoặc chi nhánh..."
               prefix={<SearchOutlined style={{ color: '#bfbfbf' }} />}
@@ -1185,8 +1260,27 @@ export default function App() {
               onChange={(e: ChangeEvent<HTMLInputElement>) => setSearchText(e.target.value)}
               allowClear
               size="middle"
-              style={{ borderRadius: 8, width: '100%', maxWidth: 600 }}
+              style={{ borderRadius: 8, width: '100%', maxWidth: 540 }}
             />
+            <Button
+              danger={onlyFrameIssues}
+              type={onlyFrameIssues ? 'primary' : 'default'}
+              onClick={() => setOnlyFrameIssues((prev) => !prev)}
+              style={{ borderRadius: 8, fontWeight: 500 }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    backgroundColor: onlyFrameIssues ? '#fff' : '#ff4d4f',
+                    display: 'inline-block',
+                  }}
+                />
+                Cần kiểm tra số khung ({frameIssueCount})
+              </span>
+            </Button>
           </div>
 
           <Table<Customer>
