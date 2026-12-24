@@ -39,8 +39,8 @@ app.use(
   })
 );
 
-app.use(express.json({ limit: '100kb' }));
-app.use(express.urlencoded({ extended: true, limit: '100kb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 const apiRateLimiter = createRateLimiter({
   windowMs: 60 * 1000,

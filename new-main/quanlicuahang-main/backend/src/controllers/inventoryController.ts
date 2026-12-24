@@ -126,43 +126,113 @@ export const batchImportInventory = async (req: AuthenticatedRequest, res: Respo
     });
   }
 
-  const items = parsed.data.items;
+  // Deduplicate by frame_number (keep latest row in file)
+  const dedupedMap = new Map<string, (typeof parsed.data.items)[number]>();
+  for (const row of parsed.data.items) {
+    dedupedMap.set(row.frame_number, row);
+  }
+  const items = Array.from(dedupedMap.values());
   const actorName = req.user?.fullName || 'Nhân viên';
 
   try {
-    await prisma.$transaction(async (tx) => {
-      for (const row of items) {
-        const existing = await tx.$queryRaw<{ id: number }[]>`
-          SELECT "id" FROM "Inventory"
-          WHERE "frame_number" = ${row.frame_number}
-          LIMIT 1
+    const frameNumbers = items.map((r) => r.frame_number);
+
+    await prisma.$transaction(
+      async (tx) => {
+        const existingRows = await tx.$queryRaw<{ id: number | bigint; frame_number: string }[]>`
+          SELECT "id", "frame_number"
+          FROM "Inventory"
+          WHERE "frame_number" = ANY(${frameNumbers}::text[])
         `;
 
-        if (existing.length > 0) {
+        const existingByFrame = new Map<string, number>();
+        for (const row of existingRows) {
+          existingByFrame.set(row.frame_number, Number(row.id));
+        }
+
+        const toUpdate: { id: number; row: (typeof items)[number] }[] = [];
+        const toInsert: (typeof items)[number][] = [];
+
+        for (const row of items) {
+          const existingId = existingByFrame.get(row.frame_number);
+          if (existingId !== undefined) {
+            toUpdate.push({ id: existingId, row });
+          } else {
+            toInsert.push(row);
+          }
+        }
+
+        if (toUpdate.length > 0) {
+          const updateIds = toUpdate.map((u) => u.id);
+          const updateBranches = toUpdate.map((u) => u.row.branch);
+          const updateBrands = toUpdate.map((u) => u.row.brand);
+          const updateModels = toUpdate.map((u) => u.row.model);
+          const updateColors = toUpdate.map((u) => u.row.color);
+          const updateBatteries = toUpdate.map((u) => u.row.battery_number || '');
+
           await tx.$executeRaw`
-            UPDATE "Inventory"
-            SET "branch" = ${row.branch},
-                "brand" = ${row.brand},
-                "model" = ${row.model},
-                "color" = ${row.color},
-                "battery_number" = ${row.battery_number || ''},
+            UPDATE "Inventory" AS inv
+            SET "branch" = v."branch",
+                "brand" = v."brand",
+                "model" = v."model",
+                "color" = v."color",
+                "battery_number" = v."battery_number",
                 "status" = 'in_stock',
                 "updated_at" = NOW()
-            WHERE "id" = ${existing[0].id}
-          `;
-        } else {
-          await tx.$executeRaw`
-            INSERT INTO "Inventory" ("frame_number", "battery_number", "branch", "brand", "model", "color", "status")
-            VALUES (${row.frame_number}, ${row.battery_number || ''}, ${row.branch}, ${row.brand}, ${row.model}, ${row.color}, 'in_stock')
+            FROM UNNEST(
+              ${updateIds}::bigint[],
+              ${updateBranches}::text[],
+              ${updateBrands}::text[],
+              ${updateModels}::text[],
+              ${updateColors}::text[],
+              ${updateBatteries}::text[]
+            ) AS v("id", "branch", "brand", "model", "color", "battery_number")
+            WHERE inv."id" = v."id"
           `;
         }
 
+        if (toInsert.length > 0) {
+          const insertFrames = toInsert.map((r) => r.frame_number);
+          const insertBatteries = toInsert.map((r) => r.battery_number || '');
+          const insertBranches = toInsert.map((r) => r.branch);
+          const insertBrands = toInsert.map((r) => r.brand);
+          const insertModels = toInsert.map((r) => r.model);
+          const insertColors = toInsert.map((r) => r.color);
+
+          await tx.$executeRaw`
+            INSERT INTO "Inventory" ("frame_number", "battery_number", "branch", "brand", "model", "color", "status")
+            SELECT v."frame_number", v."battery_number", v."branch", v."brand", v."model", v."color", 'in_stock'
+            FROM UNNEST(
+              ${insertFrames}::text[],
+              ${insertBatteries}::text[],
+              ${insertBranches}::text[],
+              ${insertBrands}::text[],
+              ${insertModels}::text[],
+              ${insertColors}::text[]
+            ) AS v("frame_number", "battery_number", "branch", "brand", "model", "color")
+          `;
+        }
+
+        const logBrands = items.map((r) => r.brand);
+        const logModels = items.map((r) => r.model);
+        const logColors = items.map((r) => r.color);
+        const logBranches = items.map((r) => r.branch);
+        const logNotes = items.map((r) => `Nhập xe SK: ${r.frame_number} (${r.note || 'Nhập kho Excel'})`);
+
         await tx.$executeRaw`
           INSERT INTO "InventoryLog" ("type", "brand", "model", "color", "quantity", "to_branch", "note", "created_by")
-          VALUES ('import', ${row.brand}, ${row.model}, ${row.color}, 1, ${row.branch}, ${`Nhập xe SK: ${row.frame_number} (${row.note || 'Nhập kho Excel'})`}, ${actorName})
+          SELECT 'import', v."brand", v."model", v."color", 1, v."to_branch", v."note", ${actorName}
+          FROM UNNEST(
+            ${logBrands}::text[],
+            ${logModels}::text[],
+            ${logColors}::text[],
+            ${logBranches}::text[],
+            ${logNotes}::text[]
+          ) AS v("brand", "model", "color", "to_branch", "note")
         `;
-      }
-    });
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     await logServerActivity({
       actionType: 'IMPORT',
@@ -303,20 +373,40 @@ export const batchTransferInventory = async (req: AuthenticatedRequest, res: Res
       return res.status(404).json({ success: false, message: 'Không tìm thấy xe nào để luân chuyển' });
     }
 
-    await prisma.$transaction(async (tx) => {
-      for (const item of items) {
-        if (item.branch === toBranch) continue;
-        await tx.$executeRaw`
-          UPDATE "Inventory"
-          SET "branch" = ${toBranch}, "updated_at" = NOW()
-          WHERE "id" = ${item.id}
-        `;
-        await tx.$executeRaw`
-          INSERT INTO "InventoryLog" ("type", "brand", "model", "color", "quantity", "from_branch", "to_branch", "note", "created_by")
-          VALUES ('transfer', ${item.brand}, ${item.model}, ${item.color}, 1, ${item.branch}, ${toBranch}, ${`Chuyển hàng loạt xe SK: ${item.frame_number} (${note || 'Điều chuyển lô'})`}, ${actorName})
-        `;
-      }
-    });
+    const itemsToMove = items.filter((item) => item.branch !== toBranch);
+    if (itemsToMove.length > 0) {
+      const moveIds = itemsToMove.map((item) => Number(item.id));
+      const logBrands = itemsToMove.map((item) => item.brand);
+      const logModels = itemsToMove.map((item) => item.model);
+      const logColors = itemsToMove.map((item) => item.color);
+      const logFromBranches = itemsToMove.map((item) => item.branch);
+      const logNotes = itemsToMove.map(
+        (item) => `Chuyển hàng loạt xe SK: ${item.frame_number} (${note || 'Điều chuyển lô'})`
+      );
+
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`
+            UPDATE "Inventory"
+            SET "branch" = ${toBranch}, "updated_at" = NOW()
+            WHERE "id" = ANY(${moveIds}::bigint[])
+          `;
+
+          await tx.$executeRaw`
+            INSERT INTO "InventoryLog" ("type", "brand", "model", "color", "quantity", "from_branch", "to_branch", "note", "created_by")
+            SELECT 'transfer', v."brand", v."model", v."color", 1, v."from_branch", ${toBranch}, v."note", ${actorName}
+            FROM UNNEST(
+              ${logBrands}::text[],
+              ${logModels}::text[],
+              ${logColors}::text[],
+              ${logFromBranches}::text[],
+              ${logNotes}::text[]
+            ) AS v("brand", "model", "color", "from_branch", "note")
+          `;
+        },
+        { maxWait: 10000, timeout: 30000 }
+      );
+    }
 
     const transferredFrames = items.map((v) => v.frame_number).join(', ');
     await logServerActivity({
@@ -400,17 +490,31 @@ export const batchDeleteInventory = async (req: AuthenticatedRequest, res: Respo
       return res.status(404).json({ success: false, message: 'Không tìm thấy xe nào để xóa' });
     }
 
-    await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`
-        DELETE FROM "Inventory" WHERE "id" = ANY(${ids}::bigint[])
-      `;
-      for (const item of items) {
+    const logBrands = items.map((item) => item.brand);
+    const logModels = items.map((item) => item.model);
+    const logColors = items.map((item) => item.color);
+    const logFromBranches = items.map((item) => item.branch);
+    const logNotes = items.map((item) => `Xóa hàng loạt xe SK: ${item.frame_number}`);
+
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`
+          DELETE FROM "Inventory" WHERE "id" = ANY(${ids}::bigint[])
+        `;
         await tx.$executeRaw`
           INSERT INTO "InventoryLog" ("type", "brand", "model", "color", "quantity", "from_branch", "note", "created_by")
-          VALUES ('delete', ${item.brand}, ${item.model}, ${item.color}, 1, ${item.branch}, ${`Xóa hàng loạt xe SK: ${item.frame_number}`}, ${actorName})
+          SELECT 'delete', v."brand", v."model", v."color", 1, v."from_branch", v."note", ${actorName}
+          FROM UNNEST(
+            ${logBrands}::text[],
+            ${logModels}::text[],
+            ${logColors}::text[],
+            ${logFromBranches}::text[],
+            ${logNotes}::text[]
+          ) AS v("brand", "model", "color", "from_branch", "note")
         `;
-      }
-    });
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     const frameListStr = items.map((v) => v.frame_number).join(', ');
     await logServerActivity({
@@ -474,19 +578,36 @@ export const syncSoldInventory = async (req: AuthenticatedRequest, res: Response
       });
     }
 
-    await prisma.$transaction(async (tx) => {
-      for (const m of matchedToSold) {
+    const soldIds = matchedToSold.map((m) => Number(m.item.id));
+    const logBrands = matchedToSold.map((m) => m.item.brand);
+    const logModels = matchedToSold.map((m) => m.item.model);
+    const logColors = matchedToSold.map((m) => m.item.color);
+    const logFromBranches = matchedToSold.map((m) => m.item.branch);
+    const logNotes = matchedToSold.map(
+      (m) => `Đồng bộ chính xác bán xe SK: ${m.item.frame_number} cho khách ${m.customerName}`
+    );
+
+    await prisma.$transaction(
+      async (tx) => {
         await tx.$executeRaw`
           UPDATE "Inventory"
           SET "status" = 'sold', "updated_at" = NOW()
-          WHERE "id" = ${m.item.id}
+          WHERE "id" = ANY(${soldIds}::bigint[])
         `;
         await tx.$executeRaw`
           INSERT INTO "InventoryLog" ("type", "brand", "model", "color", "quantity", "from_branch", "note", "created_by")
-          VALUES ('sale', ${m.item.brand}, ${m.item.model}, ${m.item.color}, 1, ${m.item.branch}, ${`Đồng bộ chính xác bán xe SK: ${m.item.frame_number} cho khách ${m.customerName}`}, 'Hệ thống tự động')
+          SELECT 'sale', v."brand", v."model", v."color", 1, v."from_branch", v."note", 'Hệ thống tự động'
+          FROM UNNEST(
+            ${logBrands}::text[],
+            ${logModels}::text[],
+            ${logColors}::text[],
+            ${logFromBranches}::text[],
+            ${logNotes}::text[]
+          ) AS v("brand", "model", "color", "from_branch", "note")
         `;
-      }
-    });
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     const matchedFrames = matchedToSold.map((m) => m.item.frame_number).join(', ');
     await logServerActivity({
