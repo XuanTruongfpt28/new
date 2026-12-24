@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo, type ChangeEvent } from 'react';
-import * as XLSX from 'xlsx';
 import {
   Table,
   Input,
@@ -53,7 +52,8 @@ import {
   setAuthToken,
   setOnUnauthorizedHandler,
 } from './services/api';
-import { escapeHtml, sanitizeExcelCell, sanitizePhoneHref } from './utils/sanitize';
+import { escapeHtml, sanitizePhoneHref } from './utils/sanitize';
+import { exportCustomersToExcel, type CustomerExportType } from './utils/exportCustomersExcel';
 
 dayjs.extend(customParseFormat);
 
@@ -741,7 +741,12 @@ export default function App() {
   };
 
   const handleExportExcel = async (values: any) => {
-    const { dateRange, staffName, branchName } = values;
+    const { dateRange, staffName, branchName, exportType = 'all' } = values as {
+      dateRange?: any;
+      staffName?: string;
+      branchName?: string;
+      exportType?: CustomerExportType;
+    };
     const hideLoading = message.loading('Đang tải toàn bộ dữ liệu để xuất Excel...', 0);
 
     try {
@@ -756,6 +761,10 @@ export default function App() {
       }
 
       let filtered = [...allCustomers];
+
+      if (exportType === 'frame_issues') {
+        filtered = filtered.filter((item) => Boolean(item.frameNeedsCheck));
+      }
 
       if (dateRange && dateRange[0] && dateRange[1]) {
         const startDate = dateRange[0].startOf('day');
@@ -789,51 +798,18 @@ export default function App() {
         return;
       }
 
-      const excelData = filtered.map((item, index) => {
-        const { fullDate } = parseDateDetails(item);
-        return {
-          'STT': index + 1,
-          'ID Đơn': `#${item.id || index + 1}`,
-          'Thời Gian Mua': sanitizeExcelCell(fullDate),
-          'Khách Hàng': sanitizeExcelCell(item.fullName || item.ho_ten || '---'),
-          'Số Điện Thoại': sanitizeExcelCell(item.phone || item.dien_thoai || '---'),
-          'Địa Chỉ': sanitizeExcelCell(item.address || item.dia_chi || '---'),
-          'Tên Xe / Hãng': sanitizeExcelCell(extractVehicleInfo(item)),
-          'Màu Sắc': sanitizeExcelCell(item.color || item.mau || '---'),
-          'Số Khung': sanitizeExcelCell(item.frameNumber || item.so_khung || '---'),
-          'Số Acquy': sanitizeExcelCell(item.batteryNumber || item.so_pin || '---'),
-          'Giá Bán (VNĐ)': item.price
-            ? Number(item.price).toLocaleString('vi-VN')
-            : item.gia_xe
-            ? Number(item.gia_xe).toLocaleString('vi-VN')
-            : '0',
-          'Nhân Viên': sanitizeExcelCell(item.staffName || item.nhan_vien || '---'),
-          'Chi Nhánh': sanitizeExcelCell(item.branchName || item.chi_nhanh || '---'),
-        };
+      exportCustomersToExcel({
+        filtered,
+        exportType,
+        parseDateDetails,
+        extractVehicleInfo,
       });
 
-      const worksheet = XLSX.utils.json_to_sheet(excelData);
-      worksheet['!cols'] = [
-        { wch: 6 },
-        { wch: 10 },
-        { wch: 16 },
-        { wch: 25 },
-        { wch: 15 },
-        { wch: 40 },
-        { wch: 25 },
-        { wch: 15 },
-        { wch: 20 },
-        { wch: 20 },
-        { wch: 18 },
-        { wch: 20 },
-        { wch: 18 },
-      ];
-
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'DanhSachKhachHang');
-      XLSX.writeFile(workbook, `Danh_Sach_Khach_Hang_${dayjs().format('DDMMYYYY_HHmmss')}.xlsx`);
-
-      message.success(`Đã xuất thành công toàn bộ ${filtered.length} dòng dữ liệu!`);
+      message.success(
+        exportType === 'frame_issues'
+          ? `Đã xuất file kiểm tra số khung (${filtered.length} xe) theo tổng hợp và từng chi nhánh!`
+          : `Đã xuất thành công toàn bộ ${filtered.length} dòng dữ liệu!`
+      );
       setIsExportModalOpen(false);
     } catch (error) {
       hideLoading();
@@ -1420,6 +1396,9 @@ export default function App() {
               icon={<FileExcelOutlined />}
               onClick={() => {
                 exportForm.resetFields();
+                exportForm.setFieldsValue({
+                  exportType: onlyFrameIssues ? 'frame_issues' : 'all',
+                });
                 setIsExportModalOpen(true);
               }}
             >
@@ -1664,6 +1643,26 @@ export default function App() {
         style={{ maxWidth: '500px' }}
       >
         <Form form={exportForm} layout="vertical" onFinish={handleExportExcel} style={{ marginTop: 16 }}>
+          <Form.Item name="exportType" label="Loại dữ liệu xuất" initialValue="all">
+            <Radio.Group style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <Radio value="all">Toàn bộ danh sách khách hàng</Radio>
+              <Radio value="frame_issues">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      backgroundColor: '#ff4d4f',
+                      display: 'inline-block',
+                    }}
+                  />
+                  Chỉ xe cần kiểm tra lại số khung ({frameIssueCount}) — tách sheet Tổng hợp &amp; Từng chi nhánh
+                </span>
+              </Radio>
+            </Radio.Group>
+          </Form.Item>
+
           <Form.Item name="dateRange" label="Khoảng thời gian mua xe (Từ ngày -> Đến ngày)">
             <RangePicker format="DD/MM/YYYY" style={{ width: '100%' }} placeholder={['Từ ngày', 'Đến ngày']} />
           </Form.Item>
