@@ -245,7 +245,26 @@ const BRANCH_PRINT_CONFIG: Record<
   },
 };
 
-const executePrintContract = (customer: Customer, selectedBranch: string = 'Chợ Mới') => {
+const loadAssetAsDataUrl = async (assetPath: string): Promise<string> => {
+  const absoluteUrl = `${window.location.origin}${assetPath}`;
+  try {
+    const response = await fetch(absoluteUrl);
+    if (!response.ok) return absoluteUrl;
+    const blob = await response.blob();
+    return await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        resolve(typeof reader.result === 'string' ? reader.result : absoluteUrl);
+      };
+      reader.onerror = () => resolve(absoluteUrl);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return absoluteUrl;
+  }
+};
+
+const executePrintContract = async (customer: Customer, selectedBranch: string = 'Chợ Mới') => {
   const { day, month, year } = parseDateDetails(customer);
 
   const hoTen = escapeHtml(customer.fullName || customer.ho_ten || '');
@@ -267,15 +286,18 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
 
   const branchConfig = BRANCH_PRINT_CONFIG[selectedBranch] || BRANCH_PRINT_CONFIG['Chợ Mới'];
   const { headerAddress, sellerTitle, bankAccount } = branchConfig;
-  const qrImageUrl = escapeHtml(`${window.location.origin}${branchConfig.qrPath}`);
+  const qrDataUrl = await loadAssetAsDataUrl(branchConfig.qrPath);
+  const qrImageSrc = escapeHtml(qrDataUrl);
 
   const iframe = document.createElement('iframe');
   iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
   iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
+  iframe.style.left = '-9999px';
+  iframe.style.top = '0';
+  iframe.style.width = '210mm';
+  iframe.style.height = '297mm';
+  iframe.style.opacity = '0';
+  iframe.style.pointerEvents = 'none';
   iframe.style.border = 'none';
   document.body.appendChild(iframe);
 
@@ -323,41 +345,44 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
           </tbody>
         </table>
 
-        <div style="position: relative;">
-          <div style="position: absolute; top: 0; right: 0; width: 60mm; border: 0.5pt solid #d9d9d9; border-radius: 4px; overflow: hidden; background: #fff;">
-            <img
-              id="branch-qr-img"
-              src="${qrImageUrl}"
-              alt="QR ${escapeHtml(selectedBranch)}"
-              style="display: block; width: 100%; height: auto;"
-            />
-          </div>
-
-          <div style="text-align: center; margin: 2px 0 4px 0;">
-            <div class="bold" style="font-size: 14px;">BIÊN NHẬN</div>
-            <div class="bold" style="font-size: 11.5px;">(KIÊM HỢP ĐỒNG BÁN XE)</div>
-          </div>
-
-          <div style="padding-right: 63mm;">
-            <div><strong>${escapeHtml(sellerTitle)}</strong></div>
-            <div>${escapeHtml(bankAccount)}</div>
-            <div>Điện thoại liên hệ : 0939.30.90.91</div>
-            <div>CN1: Bình Hiệp A, xã Lấp Vò, tỉnh Đồng Tháp</div>
-            <div>CN2: Tỉnh lộ 942, xã Chợ Mới, tỉnh An Giang</div>
-            <div>CN3: Châu Văn Liêm, ấp Thị 2, xã Long Điền, tỉnh An Giang</div>
-            <div>CN4: 293 Châu Văn Liêm, xã Long Điền, tỉnh An Giang</div>
-            <div>CN5: QL80, Bình Thạnh 2, xã Lấp Vò, tỉnh Đồng Tháp</div>
-
-            <div style="margin-top: 3px;"><strong>Bên B ( Bên mua xe):</strong></div>
-            <div>
-              Họ và tên: <strong>${hoTen || '...................................................'}</strong>
-              &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-              Điện thoại: <strong>${dienThoai || '.........................'}</strong>
-            </div>
-            <div>Địa chỉ: <strong>${diaChi || '.........................................................................................'}</strong></div>
-          </div>
-          <div>CCCD số: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Ngày cấp: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Nơi cấp: Cục Cảnh sát quản lý hành chính về TTXH</div>
+        <div style="text-align: center; margin: 2px 0 4px 0;">
+          <div class="bold" style="font-size: 14px;">BIÊN NHẬN</div>
+          <div class="bold" style="font-size: 11.5px;">(KIÊM HỢP ĐỒNG BÁN XE)</div>
         </div>
+
+        <table>
+          <tbody>
+            <tr>
+              <td style="vertical-align: top; padding-right: 6px;">
+                <div><strong>${escapeHtml(sellerTitle)}</strong></div>
+                <div>${escapeHtml(bankAccount)}</div>
+                <div>Điện thoại liên hệ : 0939.30.90.91</div>
+                <div>CN1: Bình Hiệp A, xã Lấp Vò, tỉnh Đồng Tháp</div>
+                <div>CN2: Tỉnh lộ 942, xã Chợ Mới, tỉnh An Giang</div>
+                <div>CN3: Châu Văn Liêm, ấp Thị 2, xã Long Điền, tỉnh An Giang</div>
+                <div>CN4: 293 Châu Văn Liêm, xã Long Điền, tỉnh An Giang</div>
+                <div>CN5: QL80, Bình Thạnh 2, xã Lấp Vò, tỉnh Đồng Tháp</div>
+
+                <div style="margin-top: 3px;"><strong>Bên B ( Bên mua xe):</strong></div>
+                <div>
+                  Họ và tên: <strong>${hoTen || '...................................................'}</strong>
+                  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                  Điện thoại: <strong>${dienThoai || '.........................'}</strong>
+                </div>
+                <div>Địa chỉ: <strong>${diaChi || '.........................................................................................'}</strong></div>
+              </td>
+              <td style="width: 62mm; vertical-align: top; text-align: right;">
+                <img
+                  id="branch-qr-img"
+                  src="${qrImageSrc}"
+                  alt="QR ${escapeHtml(selectedBranch)}"
+                  style="display: inline-block; width: 60mm; height: 42.4mm; object-fit: contain; border: 0.5pt solid #d9d9d9; border-radius: 4px; background: #fff;"
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div>CCCD số: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Ngày cấp: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Nơi cấp: Cục Cảnh sát quản lý hành chính về TTXH</div>
 
         <div style="margin: 3px 0 2px 0;">
           Sau khi bàn bạc và đi đến thống nhất, bên A đồng ý bán xe và bên B đồng ý mua xe với các điều khoản sau:
@@ -489,12 +514,20 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
   };
 
   const qrImg = doc.getElementById('branch-qr-img') as HTMLImageElement | null;
+  const printAfterDecode = () => {
+    if (qrImg && typeof qrImg.decode === 'function') {
+      qrImg.decode().then(triggerPrint).catch(triggerPrint);
+    } else {
+      triggerPrint();
+    }
+  };
+
   if (qrImg && !qrImg.complete) {
-    qrImg.onload = triggerPrint;
+    qrImg.onload = printAfterDecode;
     qrImg.onerror = triggerPrint;
     setTimeout(triggerPrint, 2500);
   } else {
-    triggerPrint();
+    printAfterDecode();
   }
 };
 
