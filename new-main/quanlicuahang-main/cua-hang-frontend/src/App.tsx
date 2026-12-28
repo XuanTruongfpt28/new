@@ -204,6 +204,47 @@ export const parseDateDetails = (customerData: any) => {
   return { day: '....', month: '....', year: '2026', fullDate: '---', dayjsObj: null };
 };
 
+const BRANCH_PRINT_CONFIG: Record<
+  string,
+  {
+    headerAddress: string;
+    sellerTitle: string;
+    bankAccount: string;
+    qrPath: string;
+  }
+> = {
+  'Chợ Mới': {
+    headerAddress: 'Tỉnh lộ 942, xã Chợ Mới, tỉnh An Giang',
+    sellerTitle: 'Bên A ( Bên bán xe): Công ty TNHH XE ĐIỆN THANH TƯƠI CHỢ MỚI:',
+    bankAccount: 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi Chợ Mới - MBBANK- 1867676868',
+    qrPath: '/qr/cho-moi.png',
+  },
+  'Lấp Vò': {
+    headerAddress: 'Bình Hiệp A, xã Lấp Vò, tỉnh Đồng Tháp',
+    sellerTitle: 'I. Bên A ( Bên bán xe):  Công ty TNHH XE ĐIỆN THANH TƯƠI',
+    bankAccount: 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi - MBBANK- 6167676868',
+    qrPath: '/qr/lap-vo-1.png',
+  },
+  'Lấp Vò 5': {
+    headerAddress: 'QL80, Bình Thạnh 2, xã Lấp Vò, tỉnh Đồng Tháp',
+    sellerTitle: 'I. Bên A ( Bên bán xe):  Công ty TNHH XE ĐIỆN THANH TƯƠI',
+    bankAccount: 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi - MBBANK- 6167676868',
+    qrPath: '/qr/lap-vo-5.png',
+  },
+  'Mỹ Luông 3': {
+    headerAddress: 'Châu Văn Liêm, ấp Thị 2, xã Long Điền, tỉnh An Giang',
+    sellerTitle: 'Bên A ( Bên bán xe): Công ty TNHH XE ĐIỆN THANH TƯƠI ',
+    bankAccount: 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi Chợ Mới - MBBANK- 1867676868',
+    qrPath: '/qr/my-luong-3.png',
+  },
+  'Mỹ Luông 4': {
+    headerAddress: '293 Châu Văn Liêm, xã Long Điền, tỉnh An Giang',
+    sellerTitle: 'Bên A ( Bên bán xe): Công ty TNHH XE ĐIỆN THANH TƯƠI ',
+    bankAccount: 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi Chợ Mới - MBBANK- 1867676868',
+    qrPath: '/qr/my-luong-4.png',
+  },
+};
+
 const executePrintContract = (customer: Customer, selectedBranch: string = 'Chợ Mới') => {
   const { day, month, year } = parseDateDetails(customer);
 
@@ -224,25 +265,9 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
   const giaXe = formatMoney(customer.price || customer.gia_xe);
   const tongThanhToan = formatMoney(customer.price || customer.gia_xe);
 
-  let headerAddress = 'Tỉnh lộ 942, xã Chợ Mới, tỉnh An Giang';
-  let sellerTitle = 'Bên A ( Bên bán xe): Công ty TNHH XE ĐIỆN THANH TƯƠI CHỢ MỚI:';
-  let bankAccount = 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi Chợ Mới - MBBANK- 1867676868';
-
-  if (selectedBranch === 'Lấp Vò') {
-    headerAddress = 'Bình Hiệp A, xã Lấp Vò, tỉnh Đồng Tháp';
-    sellerTitle = 'I. Bên A ( Bên bán xe):  Công ty TNHH XE ĐIỆN THANH TƯƠI';
-    bankAccount = 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi - MBBANK- 6167676868';
-  } else if (selectedBranch === 'Lấp Vò 5') {
-    headerAddress = 'QL80, Bình Thạnh 2, xã Lấp Vò, tỉnh Đồng Tháp';
-    sellerTitle = 'I. Bên A ( Bên bán xe):  Công ty TNHH XE ĐIỆN THANH TƯƠI';
-    bankAccount = 'Tài khoản: Công ty TNHH Xe điện Thanh Tươi - MBBANK- 6167676868';
-  } else if (selectedBranch === 'Mỹ Luông 3') {
-    headerAddress = 'Châu Văn Liêm, ấp Thị 2, xã Long Điền, tỉnh An Giang';
-    sellerTitle = 'Bên A ( Bên bán xe): Công ty TNHH XE ĐIỆN THANH TƯƠI ';
-  } else if (selectedBranch === 'Mỹ Luông 4') {
-    headerAddress = '293 Châu Văn Liêm, xã Long Điền, tỉnh An Giang';
-    sellerTitle = 'Bên A ( Bên bán xe): Công ty TNHH XE ĐIỆN THANH TƯƠI ';
-  }
+  const branchConfig = BRANCH_PRINT_CONFIG[selectedBranch] || BRANCH_PRINT_CONFIG['Chợ Mới'];
+  const { headerAddress, sellerTitle, bankAccount } = branchConfig;
+  const qrImageUrl = escapeHtml(`${window.location.origin}${branchConfig.qrPath}`);
 
   const iframe = document.createElement('iframe');
   iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
@@ -426,6 +451,17 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
             </tr>
           </tbody>
         </table>
+
+        <div style="margin-top: 30px; display: flex; justify-content: flex-end;">
+          <div style="width: 72mm; border: 0.5pt solid #d9d9d9; border-radius: 4px; overflow: hidden; text-align: center; background: #fff;">
+            <img
+              id="branch-qr-img"
+              src="${qrImageUrl}"
+              alt="QR ${escapeHtml(selectedBranch)}"
+              style="display: block; width: 100%; height: auto;"
+            />
+          </div>
+        </div>
       </div>
     </body>
     </html>
@@ -435,15 +471,29 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
   doc.write(htmlContent);
   doc.close();
 
-  setTimeout(() => {
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
+  let printed = false;
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
     setTimeout(() => {
-      if (iframe.parentNode) {
-        iframe.parentNode.removeChild(iframe);
-      }
-    }, 1000);
-  }, 200);
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => {
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
+        }
+      }, 1500);
+    }, 100);
+  };
+
+  const qrImg = doc.getElementById('branch-qr-img') as HTMLImageElement | null;
+  if (qrImg && !qrImg.complete) {
+    qrImg.onload = triggerPrint;
+    qrImg.onerror = triggerPrint;
+    setTimeout(triggerPrint, 2500);
+  } else {
+    triggerPrint();
+  }
 };
 
 export default function App() {
@@ -642,13 +692,24 @@ export default function App() {
   const handleOpenPrintModal = (record: Customer) => {
     setSelectedPrintCustomer(record);
     const currentBranch = (record.branchName || record.chi_nhanh || '').trim().toLowerCase();
-    if (currentBranch.includes('lấp vò')) {
-      setSelectedBranchToPrint('Lấp Vò');
-    } else if (currentBranch.includes('lấp vò 5') || currentBranch.includes('5')) {
+    if (
+      currentBranch.includes('lấp vò 5') ||
+      currentBranch.includes('lap vo 5') ||
+      currentBranch.includes('cn 5') ||
+      currentBranch.includes('cn5')
+    ) {
       setSelectedBranchToPrint('Lấp Vò 5');
-    } else if (currentBranch.includes('cn 4') || currentBranch.includes('4')) {
+    } else if (currentBranch.includes('lấp vò') || currentBranch.includes('lap vo')) {
+      setSelectedBranchToPrint('Lấp Vò');
+    } else if (currentBranch.includes('cn 4') || currentBranch.includes('cn4') || currentBranch.includes('4')) {
       setSelectedBranchToPrint('Mỹ Luông 4');
-    } else if (currentBranch.includes('cn 3') || currentBranch.includes('3') || currentBranch.includes('mỹ luông')) {
+    } else if (
+      currentBranch.includes('cn 3') ||
+      currentBranch.includes('cn3') ||
+      currentBranch.includes('3') ||
+      currentBranch.includes('mỹ luông') ||
+      currentBranch.includes('my luong')
+    ) {
       setSelectedBranchToPrint('Mỹ Luông 3');
     } else {
       setSelectedBranchToPrint('Chợ Mới');
