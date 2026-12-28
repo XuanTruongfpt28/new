@@ -323,28 +323,41 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
           </tbody>
         </table>
 
-        <div style="text-align: center; margin: 2px 0 4px 0;">
-          <div class="bold" style="font-size: 14px;">BIÊN NHẬN</div>
-          <div class="bold" style="font-size: 11.5px;">(KIÊM HỢP ĐỒNG BÁN XE)</div>
-        </div>
+        <div style="position: relative;">
+          <div style="position: absolute; top: 0; right: 0; width: 60mm; border: 0.5pt solid #d9d9d9; border-radius: 4px; overflow: hidden; background: #fff;">
+            <img
+              id="branch-qr-img"
+              src="${qrImageUrl}"
+              alt="QR ${escapeHtml(selectedBranch)}"
+              style="display: block; width: 100%; height: auto;"
+            />
+          </div>
 
-        <div><strong>${escapeHtml(sellerTitle)}</strong></div>
-        <div>${escapeHtml(bankAccount)}</div>
-        <div>Điện thoại liên hệ : 0939.30.90.91</div>
-        <div>CN1: Bình Hiệp A, xã Lấp Vò, tỉnh Đồng Tháp</div>
-        <div>CN2: Tỉnh lộ 942, xã Chợ Mới, tỉnh An Giang</div>
-        <div>CN3: Châu Văn Liêm, ấp Thị 2, xã Long Điền, tỉnh An Giang</div>
-        <div>CN4: 293 Châu Văn Liêm, xã Long Điền, tỉnh An Giang</div>
-        <div>CN5: QL80, Bình Thạnh 2, xã Lấp Vò, tỉnh Đồng Tháp</div>
+          <div style="text-align: center; margin: 2px 0 4px 0;">
+            <div class="bold" style="font-size: 14px;">BIÊN NHẬN</div>
+            <div class="bold" style="font-size: 11.5px;">(KIÊM HỢP ĐỒNG BÁN XE)</div>
+          </div>
 
-        <div style="margin-top: 3px;"><strong>Bên B ( Bên mua xe):</strong></div>
-        <div>
-          Họ và tên: <strong>${hoTen || '...................................................'}</strong>
-          &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-          Điện thoại: <strong>${dienThoai || '.........................'}</strong>
+          <div style="padding-right: 63mm;">
+            <div><strong>${escapeHtml(sellerTitle)}</strong></div>
+            <div>${escapeHtml(bankAccount)}</div>
+            <div>Điện thoại liên hệ : 0939.30.90.91</div>
+            <div>CN1: Bình Hiệp A, xã Lấp Vò, tỉnh Đồng Tháp</div>
+            <div>CN2: Tỉnh lộ 942, xã Chợ Mới, tỉnh An Giang</div>
+            <div>CN3: Châu Văn Liêm, ấp Thị 2, xã Long Điền, tỉnh An Giang</div>
+            <div>CN4: 293 Châu Văn Liêm, xã Long Điền, tỉnh An Giang</div>
+            <div>CN5: QL80, Bình Thạnh 2, xã Lấp Vò, tỉnh Đồng Tháp</div>
+
+            <div style="margin-top: 3px;"><strong>Bên B ( Bên mua xe):</strong></div>
+            <div>
+              Họ và tên: <strong>${hoTen || '...................................................'}</strong>
+              &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+              Điện thoại: <strong>${dienThoai || '.........................'}</strong>
+            </div>
+            <div>Địa chỉ: <strong>${diaChi || '.........................................................................................'}</strong></div>
+          </div>
+          <div>CCCD số: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Ngày cấp: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Nơi cấp: Cục Cảnh sát quản lý hành chính về TTXH</div>
         </div>
-        <div>Địa chỉ: <strong>${diaChi || '.......................................................................................................................................'}</strong></div>
-        <div>CCCD số: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Ngày cấp: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Nơi cấp: Cục Cảnh sát quản lý hành chính về TTXH</div>
 
         <div style="margin: 3px 0 2px 0;">
           Sau khi bàn bạc và đi đến thống nhất, bên A đồng ý bán xe và bên B đồng ý mua xe với các điều khoản sau:
@@ -451,17 +464,6 @@ const executePrintContract = (customer: Customer, selectedBranch: string = 'Ch�
             </tr>
           </tbody>
         </table>
-
-        <div style="margin-top: 30px; display: flex; justify-content: flex-end;">
-          <div style="width: 72mm; border: 0.5pt solid #d9d9d9; border-radius: 4px; overflow: hidden; text-align: center; background: #fff;">
-            <img
-              id="branch-qr-img"
-              src="${qrImageUrl}"
-              alt="QR ${escapeHtml(selectedBranch)}"
-              style="display: block; width: 100%; height: auto;"
-            />
-          </div>
-        </div>
       </div>
     </body>
     </html>
