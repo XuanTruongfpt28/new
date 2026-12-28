@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, type ChangeEvent } from 'react';
+import { Suspense, lazy, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   Table,
   Input,
@@ -41,9 +41,6 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
-import { SalesAnalytics } from './components/SalesAnalytics';
-import { InventoryManagement } from './components/InventoryManagement';
-import { ActivityLogView } from './components/ActivityLogView';
 import {
   authService,
   clearAuthToken,
@@ -53,7 +50,17 @@ import {
   setOnUnauthorizedHandler,
 } from './services/api';
 import { escapeHtml, sanitizePhoneHref } from './utils/sanitize';
-import { exportCustomersToExcel, type CustomerExportType } from './utils/exportCustomersExcel';
+import type { CustomerExportType } from './utils/exportCustomersExcel';
+
+const SalesAnalytics = lazy(() =>
+  import('./components/SalesAnalytics').then((m) => ({ default: m.SalesAnalytics }))
+);
+const InventoryManagement = lazy(() =>
+  import('./components/InventoryManagement').then((m) => ({ default: m.InventoryManagement }))
+);
+const ActivityLogView = lazy(() =>
+  import('./components/ActivityLogView').then((m) => ({ default: m.ActivityLogView }))
+);
 
 dayjs.extend(customParseFormat);
 
@@ -545,7 +552,9 @@ export default function App() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [searchText, setSearchText] = useState<string>('');
+  const deferredSearchText = useDeferredValue(searchText);
   const [onlyFrameIssues, setOnlyFrameIssues] = useState<boolean>(false);
+  const initialCustomersFetchedRef = useRef<boolean>(false);
 
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -574,6 +583,7 @@ export default function App() {
 
   useEffect(() => {
     setOnUnauthorizedHandler(() => {
+      initialCustomersFetchedRef.current = false;
       setCurrentUser(null);
       setCustomers([]);
       setAccounts([]);
@@ -588,17 +598,23 @@ export default function App() {
       return () => setOnUnauthorizedHandler(null);
     }
 
+    // Fetch session & customers in parallel to eliminate sequential startup waterfall
+    initialCustomersFetchedRef.current = true;
+    fetchCustomers();
+
     authService
       .me()
       .then((res) => {
         if (res.data?.success && res.data.user) {
           setCurrentUser(res.data.user);
         } else {
+          initialCustomersFetchedRef.current = false;
           clearAuthToken();
           setCurrentUser(null);
         }
       })
       .catch(() => {
+        initialCustomersFetchedRef.current = false;
         clearAuthToken();
         setCurrentUser(null);
       })
@@ -665,6 +681,7 @@ export default function App() {
     } catch {
       // Best-effort logout audit
     }
+    initialCustomersFetchedRef.current = false;
     clearAuthToken();
     setCurrentUser(null);
     setCustomers([]);
@@ -691,7 +708,8 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (currentUser) {
+    if (currentUser && !initialCustomersFetchedRef.current) {
+      initialCustomersFetchedRef.current = true;
       fetchCustomers();
     }
   }, [currentUser]);
@@ -894,7 +912,8 @@ export default function App() {
         return;
       }
 
-      exportCustomersToExcel({
+      const { exportCustomersToExcel } = await import('./utils/exportCustomersExcel');
+      await exportCustomersToExcel({
         filtered,
         exportType,
         parseDateDetails,
@@ -919,34 +938,42 @@ export default function App() {
     [customers]
   );
 
-  const filteredCustomers = customers.filter((item) => {
-    if (onlyFrameIssues && !item.frameNeedsCheck) {
-      return false;
+  const filteredCustomers = useMemo(() => {
+    const searchLower = deferredSearchText.toLowerCase();
+    if (!onlyFrameIssues && !searchLower) {
+      return customers;
     }
 
-    const searchLower = searchText.toLowerCase();
-    const fullVehicleName = extractVehicleInfo(item);
-    const name = item.fullName || item.ho_ten || '';
-    const phone = item.phone || item.dien_thoai || '';
-    const address = item.address || item.dia_chi || '';
-    const color = item.color || item.mau || '';
-    const frameNumber = item.frameNumber || item.so_khung || '';
-    const batteryNumber = item.batteryNumber || item.so_pin || '';
-    const staff = item.staffName || item.nhan_vien || '';
-    const branch = item.branchName || item.chi_nhanh || '';
+    return customers.filter((item) => {
+      if (onlyFrameIssues && !item.frameNeedsCheck) {
+        return false;
+      }
 
-    return (
-      name.toLowerCase().includes(searchLower) ||
-      phone.includes(searchLower) ||
-      address.toLowerCase().includes(searchLower) ||
-      color.toLowerCase().includes(searchLower) ||
-      fullVehicleName.toLowerCase().includes(searchLower) ||
-      frameNumber.toLowerCase().includes(searchLower) ||
-      batteryNumber.toLowerCase().includes(searchLower) ||
-      staff.toLowerCase().includes(searchLower) ||
-      branch.toLowerCase().includes(searchLower)
-    );
-  });
+      if (!searchLower) return true;
+
+      const fullVehicleName = extractVehicleInfo(item);
+      const name = item.fullName || item.ho_ten || '';
+      const phone = item.phone || item.dien_thoai || '';
+      const address = item.address || item.dia_chi || '';
+      const color = item.color || item.mau || '';
+      const frameNumber = item.frameNumber || item.so_khung || '';
+      const batteryNumber = item.batteryNumber || item.so_pin || '';
+      const staff = item.staffName || item.nhan_vien || '';
+      const branch = item.branchName || item.chi_nhanh || '';
+
+      return (
+        name.toLowerCase().includes(searchLower) ||
+        phone.includes(searchLower) ||
+        address.toLowerCase().includes(searchLower) ||
+        color.toLowerCase().includes(searchLower) ||
+        fullVehicleName.toLowerCase().includes(searchLower) ||
+        frameNumber.toLowerCase().includes(searchLower) ||
+        batteryNumber.toLowerCase().includes(searchLower) ||
+        staff.toLowerCase().includes(searchLower) ||
+        branch.toLowerCase().includes(searchLower)
+      );
+    });
+  }, [customers, onlyFrameIssues, deferredSearchText]);
 
   const columns: ColumnsType<Customer> = [
     {
@@ -1379,7 +1406,11 @@ export default function App() {
           <InboxOutlined /> Quản Lý Tồn Kho & Luân Chuyển
         </span>
       ),
-      children: <InventoryManagement currentUser={currentUser} />,
+      children: (
+        <Suspense fallback={<div style={{ padding: 24, textAlign: 'center' }}>Đang tải quản lý kho...</div>}>
+          <InventoryManagement currentUser={currentUser} />
+        </Suspense>
+      ),
     },
     ...(currentUser.role === 'admin'
       ? [
@@ -1391,11 +1422,13 @@ export default function App() {
               </span>
             ),
             children: (
-              <SalesAnalytics
-                customers={customers}
-                brandOptions={brandOptions}
-                parseDateDetails={parseDateDetails}
-              />
+              <Suspense fallback={<div style={{ padding: 24, textAlign: 'center' }}>Đang tải báo cáo...</div>}>
+                <SalesAnalytics
+                  customers={customers}
+                  brandOptions={brandOptions}
+                  parseDateDetails={parseDateDetails}
+                />
+              </Suspense>
             ),
           },
           {
@@ -1405,7 +1438,11 @@ export default function App() {
                 <HistoryOutlined /> Lịch Sử Thao Tác
               </span>
             ),
-            children: <ActivityLogView />,
+            children: (
+              <Suspense fallback={<div style={{ padding: 24, textAlign: 'center' }}>Đang tải nhật ký...</div>}>
+                <ActivityLogView />
+              </Suspense>
+            ),
           },
         ]
       : []),

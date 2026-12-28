@@ -37,7 +37,6 @@ import {
   SyncOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import * as XLSX from 'xlsx';
 import { inventoryService } from '../services/api';
 import { sanitizeExcelCell } from '../utils/sanitize';
 import type { SystemAccount, Customer } from '../App';
@@ -234,12 +233,13 @@ export const InventoryManagement = ({ currentUser }: InventoryManagementProps) =
     }
   };
   // Hàm xuất Excel Xe Tồn Kho / Đã Bán theo Chi Nhánh đang lọc
-const handleExportInventoryExcel = () => {
+const handleExportInventoryExcel = async () => {
   if (vehicleList.length === 0) {
     message.warning('Không có dữ liệu xe nào trong hệ thống!');
     return;
   }
 
+  const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
   const branches = ['Chợ Mới', 'Lấp Vò', 'Mỹ Luông 3', 'Mỹ Luông 4', 'Lấp Vò 5',  'Đại Lý'];
 
@@ -359,7 +359,8 @@ const handleExportInventoryExcel = () => {
   XLSX.writeFile(workbook, fileName);
   message.success(`Đã xuất báo cáo phân loại theo Sheet riêng biệt thành công!`);
 };
-  const handleDownloadSampleExcel = () => {
+  const handleDownloadSampleExcel = async () => {
+    const XLSX = await import('xlsx');
     const sampleData = [
       {
         'Chi Nhánh': 'Chợ Mới',
@@ -420,8 +421,9 @@ const handleExportInventoryExcel = () => {
     }
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
+        const XLSX = await import('xlsx');
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array' });
         const firstSheetName = workbook.SheetNames[0];

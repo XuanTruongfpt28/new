@@ -1,5 +1,4 @@
 import dayjs from 'dayjs';
-import * as XLSX from 'xlsx';
 import { sanitizeExcelCell } from './sanitize';
 
 export interface ExportableCustomer {
@@ -135,12 +134,13 @@ const mapCustomerRow = (
   };
 };
 
-export const exportCustomersToExcel = (params: {
+export const exportCustomersToExcel = async (params: {
   filtered: ExportableCustomer[];
   exportType: CustomerExportType;
   parseDateDetails: (data: any) => { fullDate: string };
   extractVehicleInfo: (item: any) => string;
 }) => {
+  const XLSX = await import('xlsx');
   const { filtered, exportType, parseDateDetails, extractVehicleInfo } = params;
   const workbook = XLSX.utils.book_new();
 
