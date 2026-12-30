@@ -378,12 +378,12 @@ const executePrintContract = async (customer: Customer, selectedBranch: string =
                 </div>
                 <div>Địa chỉ: <strong>${diaChi || '.........................................................................................'}</strong></div>
               </td>
-              <td style="width: 62mm; vertical-align: top; text-align: right;">
+              <td style="width: 70mm; vertical-align: top; text-align: right; padding-top: 2px;">
                 <img
                   id="branch-qr-img"
                   src="${qrImageSrc}"
                   alt="QR ${escapeHtml(selectedBranch)}"
-                  style="display: inline-block; width: 60mm; height: 42.4mm; object-fit: contain; border: 0.5pt solid #d9d9d9; border-radius: 4px; background: #fff;"
+                  style="display: inline-block; width: 68mm; height: 24.7mm; object-fit: contain; background: #fff;"
                 />
               </td>
             </tr>
