@@ -4,6 +4,7 @@ import prisma from './config/database';
 import authRoutes from './routes/authRoutes';
 import inventoryRoutes from './routes/inventoryRoutes';
 import analyticsRoutes from './routes/analyticsRoutes';
+import sparePartRoutes from './routes/sparePartRoutes';
 import {
   AuthenticatedRequest,
   requireAdmin,
@@ -65,6 +66,7 @@ app.get('/', (_req: Request, res: Response) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/spare-parts', sparePartRoutes);
 
 // Lấy danh sách khách hàng (có phân trang, yêu cầu đăng nhập)
 app.get('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: Response) => {

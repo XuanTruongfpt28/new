@@ -38,6 +38,7 @@ import {
   BarChartOutlined,
   InboxOutlined,
   HistoryOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
@@ -60,6 +61,9 @@ const InventoryManagement = lazy(() =>
 );
 const ActivityLogView = lazy(() =>
   import('./components/ActivityLogView').then((m) => ({ default: m.ActivityLogView }))
+);
+const SparePartsManagement = lazy(() =>
+  import('./components/SparePartsManagement').then((m) => ({ default: m.SparePartsManagement }))
 );
 
 dayjs.extend(customParseFormat);
@@ -545,6 +549,16 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [accounts, setAccounts] = useState<SystemAccount[]>([]);
   const [activeTab, setActiveTab] = useState<string>('customers');
+  const [isSparePartsPage, setIsSparePartsPage] = useState<boolean>(() =>
+    window.location.pathname.startsWith('/phu-tung')
+  );
+
+  const navigateToPage = (path: '/' | '/phu-tung') => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setIsSparePartsPage(path.startsWith('/phu-tung'));
+  };
 
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState<boolean>(false);
   const [selectedAccountToEdit, setSelectedAccountToEdit] = useState<SystemAccount | null>(null);
@@ -582,6 +596,11 @@ export default function App() {
   };
 
   useEffect(() => {
+    const handlePopState = () => {
+      setIsSparePartsPage(window.location.pathname.startsWith('/phu-tung'));
+    };
+    window.addEventListener('popstate', handlePopState);
+
     setOnUnauthorizedHandler(() => {
       initialCustomersFetchedRef.current = false;
       setCurrentUser(null);
@@ -595,12 +614,17 @@ export default function App() {
     const token = getAuthToken();
     if (!token) {
       setSessionChecking(false);
-      return () => setOnUnauthorizedHandler(null);
+      return () => {
+        window.removeEventListener('popstate', handlePopState);
+        setOnUnauthorizedHandler(null);
+      };
     }
 
-    // Fetch session & customers in parallel to eliminate sequential startup waterfall
-    initialCustomersFetchedRef.current = true;
-    fetchCustomers();
+    // Only fetch vehicle customers in parallel if user is on the main Vehicle/Customer page
+    if (!window.location.pathname.startsWith('/phu-tung')) {
+      initialCustomersFetchedRef.current = true;
+      fetchCustomers();
+    }
 
     authService
       .me()
@@ -622,7 +646,10 @@ export default function App() {
         setSessionChecking(false);
       });
 
-    return () => setOnUnauthorizedHandler(null);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      setOnUnauthorizedHandler(null);
+    };
   }, []);
 
   const handleLogin = async (values: any) => {
@@ -708,11 +735,11 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (currentUser && !initialCustomersFetchedRef.current) {
+    if (currentUser && !isSparePartsPage && !initialCustomersFetchedRef.current) {
       initialCustomersFetchedRef.current = true;
       fetchCustomers();
     }
-  }, [currentUser]);
+  }, [currentUser, isSparePartsPage]);
 
   const staffOptions = useMemo(() => {
     const staffSet = new Set<string>();
@@ -1488,7 +1515,7 @@ export default function App() {
         >
           <div>
             <Title level={3} style={{ margin: 0, fontSize: window.innerWidth < 768 ? '18px' : '22px', color: '#1f1f1f' }}>
-              XE ĐIỆN THANH TƯƠI
+              {isSparePartsPage ? 'XE ĐIỆN THANH TƯƠI — QUẢN LÝ PHỤ TÙNG' : 'XE ĐIỆN THANH TƯƠI'}
             </Title>
             <Space wrap style={{ marginTop: 4 }}>
               <Text type="secondary" style={{ fontSize: '13px' }}>
@@ -1508,6 +1535,26 @@ export default function App() {
               width: window.innerWidth < 768 ? '100%' : 'auto',
             }}
           >
+            {isSparePartsPage ? (
+              <Button
+                type="primary"
+                icon={<OrderedListOutlined />}
+                style={{ borderRadius: 6, fontWeight: 500 }}
+                onClick={() => navigateToPage('/')}
+              >
+                Trang Quản Lý Xe &amp; Khách Hàng
+              </Button>
+            ) : (
+              <Button
+                type="primary"
+                icon={<ToolOutlined />}
+                style={{ backgroundColor: '#722ed1', borderColor: '#722ed1', borderRadius: 6, fontWeight: 500 }}
+                onClick={() => navigateToPage('/phu-tung')}
+              >
+                Trang Phụ Tùng
+              </Button>
+            )}
+
             {currentUser.role === 'admin' && (
               <Button
                 type="primary"
@@ -1523,39 +1570,48 @@ export default function App() {
               </Button>
             )}
 
-            <Button
-              type="primary"
-              style={{ backgroundColor: '#217346', borderColor: '#217346', borderRadius: 6, fontWeight: 500 }}
-              icon={<FileExcelOutlined />}
-              onClick={() => {
-                exportForm.resetFields();
-                exportForm.setFieldsValue({
-                  exportType: onlyFrameIssues ? 'frame_issues' : 'all',
-                });
-                setIsExportModalOpen(true);
-              }}
-            >
-              Xuất Excel
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAddModal} style={{ borderRadius: 6, fontWeight: 500 }}>
-              Thêm mới
-            </Button>
-            <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchCustomers} style={{ borderRadius: 6 }}>
-              Tải lại
-            </Button>
+            {!isSparePartsPage && (
+              <>
+                <Button
+                  type="primary"
+                  style={{ backgroundColor: '#217346', borderColor: '#217346', borderRadius: 6, fontWeight: 500 }}
+                  icon={<FileExcelOutlined />}
+                  onClick={() => {
+                    exportForm.resetFields();
+                    exportForm.setFieldsValue({
+                      exportType: onlyFrameIssues ? 'frame_issues' : 'all',
+                    });
+                    setIsExportModalOpen(true);
+                  }}
+                >
+                  Xuất Excel
+                </Button>
+                <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAddModal} style={{ borderRadius: 6, fontWeight: 500 }}>
+                  Thêm mới
+                </Button>
+                <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchCustomers} style={{ borderRadius: 6 }}>
+                  Tải lại
+                </Button>
+              </>
+            )}
             <Button danger icon={<LogoutOutlined />} onClick={handleLogout} style={{ borderRadius: 6 }}>
               Đăng xuất
             </Button>
           </div>
         </div>
 
-        {/* TABS ĐIỀU HƯỚNG */}
-        <Tabs
-          activeKey={activeTab}
-          onChange={(k) => setActiveTab(k)}
-          type="card"
-          items={tabItems}
-        />
+        {isSparePartsPage ? (
+          <Suspense fallback={<div style={{ padding: 24, textAlign: 'center' }}>Đang tải trang phụ tùng...</div>}>
+            <SparePartsManagement currentUser={currentUser} />
+          </Suspense>
+        ) : (
+          <Tabs
+            activeKey={activeTab}
+            onChange={(k) => setActiveTab(k)}
+            type="card"
+            items={tabItems}
+          />
+        )}
       </Card>
 
       {/* Modal Admin Đổi Mật Khẩu */}

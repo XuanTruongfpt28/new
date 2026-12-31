@@ -140,3 +140,37 @@ export const branchTargetSchema = z.object({
     .min(1)
     .max(50),
 });
+
+export const sparePartCreateSchema = z.object({
+  code: optionalTrimmedString(60),
+  name: z.string().trim().min(1, 'Tên phụ tùng là bắt buộc').max(200),
+  category: z.string().trim().min(1).max(100).default('Khác'),
+  unit: z.string().trim().min(1).max(40).default('Cái'),
+  branch: z.string().trim().min(1).max(120).default('Chợ Mới'),
+  retail_price: z.number().int().min(0).max(MAX_PG_INT),
+  wholesale_price: z.number().int().min(0).max(MAX_PG_INT),
+  cost_price: z.number().int().min(0).max(MAX_PG_INT).optional().default(0),
+  stock_qty: z.number().int().min(0).max(1000000).optional().default(0),
+  min_stock: z.number().int().min(0).max(100000).optional().default(5),
+  note: optionalTrimmedString(500),
+});
+
+export const sparePartUpdateSchema = sparePartCreateSchema.partial().refine(
+  (data) => Object.keys(data).length > 0,
+  { message: 'Không có dữ liệu cập nhật' }
+);
+
+export const sparePartImportSchema = z.object({
+  quantity: z.number().int().min(1, 'Số lượng nhập phải >= 1').max(100000),
+  unit_price: z.number().int().min(0).max(MAX_PG_INT).optional(),
+  note: optionalTrimmedString(500),
+});
+
+export const sparePartSellSchema = z.object({
+  sale_type: z.enum(['sale_retail', 'sale_wholesale']),
+  quantity: z.number().int().min(1, 'Số lượng xuất bán phải >= 1').max(100000),
+  unit_price: z.number().int().min(0).max(MAX_PG_INT).optional(),
+  customer_name: optionalTrimmedString(150),
+  customer_phone: optionalTrimmedString(30),
+  note: optionalTrimmedString(500),
+});

@@ -1,0 +1,725 @@
+import { Response } from 'express';
+import prisma from '../config/database';
+import { AuthenticatedRequest } from '../middlewares/auth';
+import { logServerActivity } from '../utils/activityLogger';
+import { toJsonSafe } from '../utils/jsonSafe';
+import {
+  parsePositiveIntId,
+  sparePartCreateSchema,
+  sparePartImportSchema,
+  sparePartSellSchema,
+  sparePartUpdateSchema,
+} from '../utils/validation';
+
+interface SparePartRow {
+  id: number | bigint;
+  code: string | null;
+  name: string;
+  category: string;
+  unit: string;
+  branch: string;
+  retail_price: number;
+  wholesale_price: number;
+  cost_price: number;
+  stock_qty: number;
+  min_stock: number;
+  note: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+let ensureTablesPromise: Promise<void> | null = null;
+
+/**
+ * Ensures SparePart and SparePartLog tables exist with RLS locked down.
+ * Cached once per serverless cold start for zero overhead on steady-state requests.
+ */
+const ensureSparePartTables = async (): Promise<void> => {
+  if (!ensureTablesPromise) {
+    ensureTablesPromise = (async () => {
+      await prisma.$executeRaw`
+        CREATE TABLE IF NOT EXISTS "SparePart" (
+          "id" BIGSERIAL PRIMARY KEY,
+          "code" TEXT,
+          "name" TEXT NOT NULL,
+          "category" TEXT NOT NULL DEFAULT 'Khác',
+          "unit" TEXT NOT NULL DEFAULT 'Cái',
+          "branch" TEXT NOT NULL DEFAULT 'Chợ Mới',
+          "retail_price" INTEGER NOT NULL DEFAULT 0,
+          "wholesale_price" INTEGER NOT NULL DEFAULT 0,
+          "cost_price" INTEGER NOT NULL DEFAULT 0,
+          "stock_qty" INTEGER NOT NULL DEFAULT 0,
+          "min_stock" INTEGER NOT NULL DEFAULT 5,
+          "note" TEXT,
+          "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+
+      await prisma.$executeRaw`
+        CREATE TABLE IF NOT EXISTS "SparePartLog" (
+          "id" BIGSERIAL PRIMARY KEY,
+          "part_id" BIGINT REFERENCES "SparePart"("id") ON DELETE SET NULL,
+          "part_code" TEXT,
+          "part_name" TEXT NOT NULL,
+          "category" TEXT,
+          "unit" TEXT,
+          "branch" TEXT NOT NULL,
+          "type" TEXT NOT NULL,
+          "quantity" INTEGER NOT NULL,
+          "unit_price" INTEGER NOT NULL DEFAULT 0,
+          "total_amount" BIGINT NOT NULL DEFAULT 0,
+          "customer_name" TEXT,
+          "customer_phone" TEXT,
+          "note" TEXT,
+          "created_by" TEXT,
+          "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+
+      await prisma.$executeRaw`
+        CREATE INDEX IF NOT EXISTS "idx_spare_part_branch" ON "SparePart"("branch")
+      `;
+      await prisma.$executeRaw`
+        CREATE INDEX IF NOT EXISTS "idx_spare_part_log_created_at" ON "SparePartLog"("created_at" DESC)
+      `;
+      await prisma.$executeRaw`
+        CREATE INDEX IF NOT EXISTS "idx_spare_part_log_type" ON "SparePartLog"("type")
+      `;
+
+      // Enforce RLS so direct browser anon/authenticated requests remain blocked
+      await prisma.$executeRaw`ALTER TABLE "SparePart" ENABLE ROW LEVEL SECURITY`;
+      await prisma.$executeRaw`ALTER TABLE "SparePartLog" ENABLE ROW LEVEL SECURITY`;
+      try {
+        await prisma.$executeRaw`REVOKE ALL ON TABLE "SparePart" FROM anon, authenticated`;
+        await prisma.$executeRaw`REVOKE ALL ON TABLE "SparePartLog" FROM anon, authenticated`;
+      } catch {
+        // Ignore if roles are absent in local PostgreSQL
+      }
+    })().catch((err) => {
+      ensureTablesPromise = null;
+      throw err;
+    });
+  }
+  return ensureTablesPromise;
+};
+
+export const getSparePartsOverview = async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    await ensureSparePartTables();
+    const includeLogs = req.query.includeLogs !== '0';
+
+    const itemsPromise = prisma.$queryRaw<SparePartRow[]>`
+      SELECT "id", "code", "name", "category", "unit", "branch", "retail_price", "wholesale_price", "cost_price", "stock_qty", "min_stock", "note", "created_at", "updated_at"
+      FROM "SparePart"
+      ORDER BY "id" DESC
+    `;
+
+    const logsPromise = includeLogs
+      ? prisma.$queryRaw<Record<string, unknown>[]>`
+          SELECT "id", "part_id", "part_code", "part_name", "category", "unit", "branch", "type", "quantity", "unit_price", "total_amount", "customer_name", "customer_phone", "note", "created_by", "created_at"
+          FROM "SparePartLog"
+          ORDER BY "created_at" DESC
+          LIMIT 150
+        `
+      : Promise.resolve(null);
+
+    const [items, logs] = await Promise.all([itemsPromise, logsPromise]);
+    const lowStockCount = items.filter((item) => Number(item.stock_qty) <= Number(item.min_stock)).length;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        items: toJsonSafe(items),
+        lowStockCount,
+        logs: logs ? toJsonSafe(logs) : undefined,
+      },
+    });
+  } catch (error) {
+    console.error('Error loading spare parts:', error);
+    return res.status(500).json({ success: false, message: 'Không thể tải danh sách phụ tùng!' });
+  }
+};
+
+export const createSparePart = async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = sparePartCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Dữ liệu phụ tùng không hợp lệ',
+    });
+  }
+
+  const data = parsed.data;
+  const actorName = req.user?.fullName || 'Quản trị';
+
+  try {
+    await ensureSparePartTables();
+
+    const created = await prisma.$transaction(async (tx) => {
+      const insertedRows = await tx.$queryRaw<SparePartRow[]>`
+        INSERT INTO "SparePart" ("code", "name", "category", "unit", "branch", "retail_price", "wholesale_price", "cost_price", "stock_qty", "min_stock", "note")
+        VALUES (
+          ${data.code},
+          ${data.name},
+          ${data.category},
+          ${data.unit},
+          ${data.branch},
+          ${data.retail_price},
+          ${data.wholesale_price},
+          ${data.cost_price},
+          ${data.stock_qty},
+          ${data.min_stock},
+          ${data.note}
+        )
+        RETURNING *
+      `;
+      const part = insertedRows[0];
+
+      if (data.stock_qty > 0) {
+        const importUnitPrice = data.cost_price || 0;
+        const totalAmount = BigInt(data.stock_qty) * BigInt(importUnitPrice);
+        await tx.$executeRaw`
+          INSERT INTO "SparePartLog" ("part_id", "part_code", "part_name", "category", "unit", "branch", "type", "quantity", "unit_price", "total_amount", "note", "created_by")
+          VALUES (
+            ${part.id},
+            ${part.code},
+            ${part.name},
+            ${part.category},
+            ${part.unit},
+            ${part.branch},
+            'import',
+            ${data.stock_qty},
+            ${importUnitPrice},
+            ${totalAmount},
+            ${data.note || 'Nhập kho ban đầu khi tạo phụ tùng'},
+            ${actorName}
+          )
+        `;
+      }
+
+      return part;
+    });
+
+    await logServerActivity({
+      actionType: 'IMPORT',
+      description: `Thêm phụ tùng mới: [${data.name}] (${data.branch}) - SL: ${data.stock_qty} - Giá lẻ: ${data.retail_price.toLocaleString('vi-VN')}đ`,
+      user: req.user,
+      req,
+    });
+
+    return res.status(201).json({
+      success: true,
+      data: toJsonSafe(created),
+      message: `Đã thêm phụ tùng [${data.name}] thành công!`,
+    });
+  } catch (error) {
+    console.error('Error creating spare part:', error);
+    return res.status(500).json({ success: false, message: 'Không thể thêm phụ tùng!' });
+  }
+};
+
+export const updateSparePart = async (req: AuthenticatedRequest, res: Response) => {
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    return res.status(400).json({ success: false, message: 'ID phụ tùng không hợp lệ' });
+  }
+
+  const parsed = sparePartUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Dữ liệu cập nhật không hợp lệ',
+    });
+  }
+
+  const patch = parsed.data;
+  const actorName = req.user?.fullName || 'Quản trị';
+
+  try {
+    await ensureSparePartTables();
+
+    const rows = await prisma.$queryRaw<SparePartRow[]>`
+      SELECT * FROM "SparePart" WHERE "id" = ${id} LIMIT 1
+    `;
+    const existing = rows[0];
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy phụ tùng' });
+    }
+
+    const nextCode = patch.code !== undefined ? patch.code : existing.code;
+    const nextName = patch.name ?? existing.name;
+    const nextCategory = patch.category ?? existing.category;
+    const nextUnit = patch.unit ?? existing.unit;
+    const nextBranch = patch.branch ?? existing.branch;
+    const nextRetail = patch.retail_price ?? Number(existing.retail_price);
+    const nextWholesale = patch.wholesale_price ?? Number(existing.wholesale_price);
+    const nextCost = patch.cost_price ?? Number(existing.cost_price);
+    const nextStock = patch.stock_qty ?? Number(existing.stock_qty);
+    const nextMinStock = patch.min_stock ?? Number(existing.min_stock);
+    const nextNote = patch.note !== undefined ? patch.note : existing.note;
+
+    const stockDiff = nextStock - Number(existing.stock_qty);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const updatedRows = await tx.$queryRaw<SparePartRow[]>`
+        UPDATE "SparePart"
+        SET "code" = ${nextCode},
+            "name" = ${nextName},
+            "category" = ${nextCategory},
+            "unit" = ${nextUnit},
+            "branch" = ${nextBranch},
+            "retail_price" = ${nextRetail},
+            "wholesale_price" = ${nextWholesale},
+            "cost_price" = ${nextCost},
+            "stock_qty" = ${nextStock},
+            "min_stock" = ${nextMinStock},
+            "note" = ${nextNote},
+            "updated_at" = NOW()
+        WHERE "id" = ${id}
+        RETURNING *
+      `;
+
+      if (stockDiff !== 0) {
+        await tx.$executeRaw`
+          INSERT INTO "SparePartLog" ("part_id", "part_code", "part_name", "category", "unit", "branch", "type", "quantity", "unit_price", "total_amount", "note", "created_by")
+          VALUES (
+            ${existing.id},
+            ${nextCode},
+            ${nextName},
+            ${nextCategory},
+            ${nextUnit},
+            ${nextBranch},
+            'adjust',
+            ${Math.abs(stockDiff)},
+            ${nextCost},
+            0,
+            ${`Điều chỉnh tồn kho thủ công (${stockDiff > 0 ? '+' : ''}${stockDiff} ${nextUnit})`},
+            ${actorName}
+          )
+        `;
+      }
+
+      return updatedRows[0];
+    });
+
+    await logServerActivity({
+      actionType: 'STATUS_CHANGE',
+      description: `Cập nhật phụ tùng: [${nextName}] (${nextBranch}) - Giá lẻ: ${nextRetail.toLocaleString('vi-VN')}đ, Đại lý: ${nextWholesale.toLocaleString('vi-VN')}đ, Tồn: ${nextStock}`,
+      user: req.user,
+      req,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: toJsonSafe(updated),
+      message: `Đã cập nhật phụ tùng [${nextName}] thành công!`,
+    });
+  } catch (error) {
+    console.error('Error updating spare part:', error);
+    return res.status(500).json({ success: false, message: 'Không thể cập nhật phụ tùng!' });
+  }
+};
+
+export const deleteSparePart = async (req: AuthenticatedRequest, res: Response) => {
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    return res.status(400).json({ success: false, message: 'ID phụ tùng không hợp lệ' });
+  }
+
+  try {
+    await ensureSparePartTables();
+    const rows = await prisma.$queryRaw<SparePartRow[]>`
+      SELECT * FROM "SparePart" WHERE "id" = ${id} LIMIT 1
+    `;
+    const existing = rows[0];
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy phụ tùng' });
+    }
+
+    await prisma.$executeRaw`DELETE FROM "SparePart" WHERE "id" = ${id}`;
+
+    await logServerActivity({
+      actionType: 'DELETE',
+      description: `Xóa phụ tùng: [${existing.name}] tại chi nhánh [${existing.branch}]`,
+      user: req.user,
+      req,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Đã xóa phụ tùng [${existing.name}]!`,
+    });
+  } catch (error) {
+    console.error('Error deleting spare part:', error);
+    return res.status(500).json({ success: false, message: 'Không thể xóa phụ tùng!' });
+  }
+};
+
+export const importSparePartStock = async (req: AuthenticatedRequest, res: Response) => {
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    return res.status(400).json({ success: false, message: 'ID phụ tùng không hợp lệ' });
+  }
+
+  const parsed = sparePartImportSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Dữ liệu nhập kho không hợp lệ',
+    });
+  }
+
+  const { quantity, unit_price, note } = parsed.data;
+  const actorName = req.user?.fullName || 'Kế toán';
+
+  try {
+    await ensureSparePartTables();
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<SparePartRow[]>`
+        SELECT * FROM "SparePart" WHERE "id" = ${id} LIMIT 1
+      `;
+      const part = rows[0];
+      if (!part) return null;
+
+      const finalCostPrice = unit_price !== undefined ? unit_price : Number(part.cost_price);
+      const updatedRows = await tx.$queryRaw<SparePartRow[]>`
+        UPDATE "SparePart"
+        SET "stock_qty" = "stock_qty" + ${quantity},
+            "cost_price" = ${finalCostPrice},
+            "updated_at" = NOW()
+        WHERE "id" = ${id}
+        RETURNING *
+      `;
+
+      const totalAmount = BigInt(quantity) * BigInt(finalCostPrice);
+      await tx.$executeRaw`
+        INSERT INTO "SparePartLog" ("part_id", "part_code", "part_name", "category", "unit", "branch", "type", "quantity", "unit_price", "total_amount", "note", "created_by")
+        VALUES (
+          ${part.id},
+          ${part.code},
+          ${part.name},
+          ${part.category},
+          ${part.unit},
+          ${part.branch},
+          'import',
+          ${quantity},
+          ${finalCostPrice},
+          ${totalAmount},
+          ${note || `Nhập kho +${quantity} ${part.unit}`},
+          ${actorName}
+        )
+      `;
+
+      return updatedRows[0];
+    });
+
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy phụ tùng!' });
+    }
+
+    await logServerActivity({
+      actionType: 'IMPORT',
+      description: `Nhập kho phụ tùng: [${updated.name}] (${updated.branch}) +${quantity} ${updated.unit} (Tồn mới: ${updated.stock_qty})`,
+      user: req.user,
+      req,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: toJsonSafe(updated),
+      message: `Đã nhập kho +${quantity} ${updated.unit} [${updated.name}]! Tồn hiện tại: ${updated.stock_qty}.`,
+    });
+  } catch (error) {
+    console.error('Error importing spare part:', error);
+    return res.status(500).json({ success: false, message: 'Lỗi khi nhập kho phụ tùng!' });
+  }
+};
+
+export const sellSparePart = async (req: AuthenticatedRequest, res: Response) => {
+  const id = parsePositiveIntId(req.params.id);
+  if (!id) {
+    return res.status(400).json({ success: false, message: 'ID phụ tùng không hợp lệ' });
+  }
+
+  const parsed = sparePartSellSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Dữ liệu xuất bán không hợp lệ',
+    });
+  }
+
+  const { sale_type, quantity, unit_price, customer_name, customer_phone, note } = parsed.data;
+  const actorName = req.user?.fullName || 'Nhân viên';
+
+  try {
+    await ensureSparePartTables();
+
+    const result = await prisma.$transaction(async (tx) => {
+      const existingRows = await tx.$queryRaw<SparePartRow[]>`
+        SELECT * FROM "SparePart" WHERE "id" = ${id} LIMIT 1
+      `;
+      const existing = existingRows[0];
+      if (!existing) {
+        return { status: 'not_found' as const };
+      }
+
+      if (Number(existing.stock_qty) < quantity) {
+        return { status: 'insufficient' as const, available: Number(existing.stock_qty), unit: existing.unit };
+      }
+
+      // Atomic deduction guarded by stock_qty >= quantity
+      const updatedRows = await tx.$queryRaw<SparePartRow[]>`
+        UPDATE "SparePart"
+        SET "stock_qty" = "stock_qty" - ${quantity},
+            "updated_at" = NOW()
+        WHERE "id" = ${id} AND "stock_qty" >= ${quantity}
+        RETURNING *
+      `;
+      const updated = updatedRows[0];
+      if (!updated) {
+        return { status: 'insufficient' as const, available: 0, unit: existing.unit };
+      }
+
+      const defaultPrice =
+        sale_type === 'sale_wholesale' ? Number(existing.wholesale_price) : Number(existing.retail_price);
+      const finalUnitPrice = unit_price !== undefined ? unit_price : defaultPrice;
+      const totalAmount = BigInt(quantity) * BigInt(finalUnitPrice);
+      const saleLabel = sale_type === 'sale_wholesale' ? 'Bán đại lý' : 'Bán lẻ';
+
+      await tx.$executeRaw`
+        INSERT INTO "SparePartLog" ("part_id", "part_code", "part_name", "category", "unit", "branch", "type", "quantity", "unit_price", "total_amount", "customer_name", "customer_phone", "note", "created_by")
+        VALUES (
+          ${existing.id},
+          ${existing.code},
+          ${existing.name},
+          ${existing.category},
+          ${existing.unit},
+          ${existing.branch},
+          ${sale_type},
+          ${quantity},
+          ${finalUnitPrice},
+          ${totalAmount},
+          ${customer_name},
+          ${customer_phone},
+          ${note || `${saleLabel} ${quantity} ${existing.unit}`},
+          ${actorName}
+        )
+      `;
+
+      return { status: 'ok' as const, updated, finalUnitPrice, totalAmount: Number(totalAmount), saleLabel };
+    });
+
+    if (result.status === 'not_found') {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy phụ tùng!' });
+    }
+    if (result.status === 'insufficient') {
+      return res.status(400).json({
+        success: false,
+        message: `Tồn kho không đủ! Hiện chỉ còn ${result.available} ${result.unit}.`,
+      });
+    }
+
+    await logServerActivity({
+      actionType: 'SALE',
+      description: `${result.saleLabel} phụ tùng: [${result.updated.name}] (${result.updated.branch}) x${quantity} ${result.updated.unit} - Thành tiền: ${result.totalAmount.toLocaleString('vi-VN')}đ (Tồn còn: ${result.updated.stock_qty})`,
+      user: req.user,
+      req,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: toJsonSafe(result.updated),
+      totalAmount: result.totalAmount,
+      message: `Đã xuất ${result.saleLabel.toLowerCase()} ${quantity} ${result.updated.unit} [${result.updated.name}]! Tồn còn: ${result.updated.stock_qty}.`,
+    });
+  } catch (error) {
+    console.error('Error selling spare part:', error);
+    return res.status(500).json({ success: false, message: 'Lỗi khi xuất bán phụ tùng!' });
+  }
+};
+
+interface SparePartLogRow {
+  id: number | bigint;
+  part_id: number | bigint | null;
+  part_code: string | null;
+  part_name: string;
+  category: string | null;
+  unit: string | null;
+  branch: string;
+  type: string;
+  quantity: number;
+  unit_price: number;
+  total_amount: number | bigint;
+  customer_name: string | null;
+  customer_phone: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: Date | string;
+}
+
+export const getSparePartsAnalytics = async (req: AuthenticatedRequest, res: Response) => {
+  const mode = req.query.mode === 'day' ? 'day' : 'month';
+  const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+  const branch = typeof req.query.branch === 'string' ? req.query.branch.trim() : 'all';
+
+  if (mode === 'day' && !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return res.status(400).json({ success: false, message: 'Ngày không hợp lệ (YYYY-MM-DD)' });
+  }
+  if (mode === 'month' && !/^\d{4}-\d{2}$/.test(rawDate)) {
+    return res.status(400).json({ success: false, message: 'Tháng không hợp lệ (YYYY-MM)' });
+  }
+
+  try {
+    await ensureSparePartTables();
+
+    const startDate =
+      mode === 'day'
+        ? new Date(`${rawDate}T00:00:00+07:00`)
+        : new Date(`${rawDate}-01T00:00:00+07:00`);
+
+    const endDate = new Date(startDate);
+    if (mode === 'day') {
+      endDate.setUTCDate(endDate.getUTCDate() + 1);
+    } else {
+      endDate.setUTCMonth(endDate.getUTCMonth() + 1);
+    }
+
+    const [logs, allParts] = await Promise.all([
+      branch !== 'all'
+        ? prisma.$queryRaw<SparePartLogRow[]>`
+            SELECT * FROM "SparePartLog"
+            WHERE "created_at" >= ${startDate} AND "created_at" < ${endDate}
+              AND "branch" = ${branch}
+            ORDER BY "created_at" DESC
+          `
+        : prisma.$queryRaw<SparePartLogRow[]>`
+            SELECT * FROM "SparePartLog"
+            WHERE "created_at" >= ${startDate} AND "created_at" < ${endDate}
+            ORDER BY "created_at" DESC
+          `,
+      branch !== 'all'
+        ? prisma.$queryRaw<SparePartRow[]>`
+            SELECT * FROM "SparePart"
+            WHERE "branch" = ${branch}
+            ORDER BY "stock_qty" ASC, "name" ASC
+          `
+        : prisma.$queryRaw<SparePartRow[]>`
+            SELECT * FROM "SparePart"
+            ORDER BY "stock_qty" ASC, "name" ASC
+          `,
+    ]);
+
+    let totalSoldQty = 0;
+    let totalRevenue = 0;
+    let retailQty = 0;
+    let retailRevenue = 0;
+    let wholesaleQty = 0;
+    let wholesaleRevenue = 0;
+    let totalImportedQty = 0;
+
+    const branchMap = new Map<
+      string,
+      { branch: string; soldQty: number; retailRevenue: number; wholesaleRevenue: number; totalRevenue: number; importedQty: number }
+    >();
+
+    const partMap = new Map<
+      string,
+      {
+        partName: string;
+        partCode: string;
+        category: string;
+        unit: string;
+        branch: string;
+        soldQty: number;
+        retailQty: number;
+        wholesaleQty: number;
+        revenue: number;
+      }
+    >();
+
+    for (const log of logs) {
+      const qty = Number(log.quantity) || 0;
+      const amt = Number(log.total_amount) || 0;
+      const bKey = log.branch || 'Chợ Mới';
+      const bStat = branchMap.get(bKey) || {
+        branch: bKey,
+        soldQty: 0,
+        retailRevenue: 0,
+        wholesaleRevenue: 0,
+        totalRevenue: 0,
+        importedQty: 0,
+      };
+
+      if (log.type === 'import') {
+        totalImportedQty += qty;
+        bStat.importedQty += qty;
+        branchMap.set(bKey, bStat);
+        continue;
+      }
+
+      if (log.type === 'sale_retail' || log.type === 'sale_wholesale') {
+        totalSoldQty += qty;
+        totalRevenue += amt;
+        bStat.soldQty += qty;
+        bStat.totalRevenue += amt;
+
+        if (log.type === 'sale_retail') {
+          retailQty += qty;
+          retailRevenue += amt;
+          bStat.retailRevenue += amt;
+        } else {
+          wholesaleQty += qty;
+          wholesaleRevenue += amt;
+          bStat.wholesaleRevenue += amt;
+        }
+        branchMap.set(bKey, bStat);
+
+        const pKey = `${log.part_name.toLowerCase()}__${bKey}`;
+        const pStat = partMap.get(pKey) || {
+          partName: log.part_name,
+          partCode: log.part_code || '---',
+          category: log.category || 'Khác',
+          unit: log.unit || 'Cái',
+          branch: bKey,
+          soldQty: 0,
+          retailQty: 0,
+          wholesaleQty: 0,
+          revenue: 0,
+        };
+        pStat.soldQty += qty;
+        pStat.revenue += amt;
+        if (log.type === 'sale_retail') pStat.retailQty += qty;
+        else pStat.wholesaleQty += qty;
+        partMap.set(pKey, pStat);
+      }
+    }
+
+    const lowStockItems = allParts.filter((p) => Number(p.stock_qty) <= Number(p.min_stock));
+    const branchSummary = Array.from(branchMap.values()).sort((a, b) => b.totalRevenue - a.totalRevenue);
+    const partSummary = Array.from(partMap.values()).sort((a, b) => b.soldQty - a.soldQty);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        totalSoldQty,
+        totalRevenue,
+        retailQty,
+        retailRevenue,
+        wholesaleQty,
+        wholesaleRevenue,
+        totalImportedQty,
+        lowStockCount: lowStockItems.length,
+        lowStockItems: toJsonSafe(lowStockItems),
+        branchSummary,
+        partSummary,
+        transactions: toJsonSafe(logs),
+      },
+    });
+  } catch (error) {
+    console.error('Error loading spare parts analytics:', error);
+    return res.status(500).json({ success: false, message: 'Không thể tải báo cáo doanh thu phụ tùng!' });
+  }
+};

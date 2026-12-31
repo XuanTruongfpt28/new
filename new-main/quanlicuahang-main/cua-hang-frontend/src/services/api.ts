@@ -87,6 +87,29 @@ export const analyticsService = {
   getActivityLogs: () => api.get('/analytics/activity-logs'),
 };
 
+export const sparePartService = {
+  getAll: (includeLogs = true) =>
+    api.get('/spare-parts', { params: { includeLogs: includeLogs ? '1' : '0' } }),
+  create: (data: any) => api.post('/spare-parts', data),
+  update: (id: number, data: any) => api.put(`/spare-parts/${id}`, data),
+  delete: (id: number) => api.delete(`/spare-parts/${id}`),
+  importStock: (id: number, data: { quantity: number; unit_price?: number; note?: string }) =>
+    api.post(`/spare-parts/${id}/import`, data),
+  sellStock: (
+    id: number,
+    data: {
+      sale_type: 'sale_retail' | 'sale_wholesale';
+      quantity: number;
+      unit_price?: number;
+      customer_name?: string;
+      customer_phone?: string;
+      note?: string;
+    }
+  ) => api.post(`/spare-parts/${id}/sell`, data),
+  getAnalytics: (params: { mode: 'day' | 'month'; date: string; branch: string }) =>
+    api.get('/spare-parts/analytics', { params }),
+};
+
 export const branchService = {
   getAll: () => api.get('/branches'),
   create: (data: any) => api.post('/branches', data),
