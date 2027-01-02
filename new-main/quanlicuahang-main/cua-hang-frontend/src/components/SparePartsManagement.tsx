@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  AutoComplete,
   Badge,
   Button,
   Card,
@@ -480,15 +479,6 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
       );
     });
   }, [branchScopedParts, filterCategory, onlyLowStock, searchText]);
-
-  const staffSuggestions = useMemo(() => {
-    const set = new Set<string>(staffNames);
-    saleLogsAll.forEach((l) => {
-      const seller = (l.created_by || '').trim();
-      if (seller) set.add(seller);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [staffNames, saleLogsAll]);
 
   const filteredSalesLogs = useMemo(() => {
     const q = salesSearchText.trim().toLowerCase();
@@ -1605,7 +1595,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                       optionFilterProp="label"
                       options={[
                         { label: '👤 Tất cả người bán', value: 'all' },
-                        ...staffSuggestions.map((s) => ({ label: `👤 ${s}`, value: s })),
+                        ...staffNames.map((s) => ({ label: `👤 ${s}`, value: s })),
                       ]}
                     />
 
@@ -2363,38 +2353,18 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
 
           <Form.Item
             name="seller_name"
-            label="Nhân viên đã bán"
-            rules={[{ required: true, message: 'Vui lòng chọn hoặc nhập tên người bán!' }]}
+            label="Nhân viên bán hàng"
+            rules={[{ required: true, message: 'Vui lòng chọn nhân viên bán hàng!' }]}
           >
-            <AutoComplete
-              options={staffSuggestions.map((name) => ({ label: name, value: name }))}
+            <Select
+              showSearch
+              options={staffNames.map((name) => ({ label: name, value: name }))}
               filterOption={(inputValue, option) =>
                 stripAccentsLower(String(option?.value || '')).includes(stripAccentsLower(inputValue))
               }
-              placeholder="Chọn hoặc nhập tên nhân viên bán..."
-              allowClear
+              placeholder="Chọn nhân viên bán hàng..."
             />
           </Form.Item>
-
-          {staffSuggestions.length > 0 && (
-            <div style={{ marginTop: -12, marginBottom: 14 }}>
-              <Space size={4} wrap>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  Chọn nhanh NV:
-                </Text>
-                {staffSuggestions.slice(0, 8).map((name) => (
-                  <Button
-                    key={name}
-                    size="small"
-                    icon={<UserOutlined />}
-                    onClick={() => sellForm.setFieldsValue({ seller_name: name })}
-                  >
-                    {name}
-                  </Button>
-                ))}
-              </Space>
-            </div>
-          )}
 
           <Form.Item name="sale_type" label="Hình thức bán" rules={[{ required: true }]}>
             <Radio.Group buttonStyle="solid">

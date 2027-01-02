@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SALES_STAFF } from '../config/salesStaff';
 
 const MAX_PG_INT = 2147483647;
 
@@ -173,7 +174,10 @@ export const sparePartSellSchema = z.object({
   sale_type: z.enum(['sale_retail', 'sale_wholesale']),
   quantity: z.number().int().min(1, 'Số lượng xuất bán phải >= 1').max(100000),
   unit_price: z.number().int().min(0).max(MAX_PG_INT).optional(),
-  seller_name: optionalTrimmedString(120),
+  seller_name: z
+    .string({ message: 'Vui lòng chọn nhân viên bán hàng' })
+    .trim()
+    .refine((name) => SALES_STAFF.includes(name), 'Vui lòng chọn nhân viên bán hàng trong danh sách'),
   customer_name: optionalTrimmedString(150),
   customer_phone: optionalTrimmedString(30),
   note: optionalTrimmedString(500),

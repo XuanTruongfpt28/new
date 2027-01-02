@@ -1,5 +1,6 @@
 import { Response } from 'express';
 import prisma from '../config/database';
+import { SALES_STAFF } from '../config/salesStaff';
 import { AuthenticatedRequest } from '../middlewares/auth';
 import { logServerActivity } from '../utils/activityLogger';
 import { isBatteryOnlyOrder } from '../utils/inventorySync';
@@ -73,65 +74,15 @@ export const getSparePartsOverview = async (req: AuthenticatedRequest, res: Resp
         `
       : Promise.resolve(null);
 
-    const customerStaffPromise = prisma.$queryRaw<{ staffName: string | null }[]>`
-      SELECT DISTINCT "staffName"
-      FROM "Customer"
-      WHERE "staffName" IS NOT NULL AND TRIM("staffName") <> ''
-      LIMIT 200
-    `;
-
-    const logStaffPromise = prisma.$queryRaw<{ created_by: string | null }[]>`
-      SELECT DISTINCT "created_by"
-      FROM "SparePartLog"
-      WHERE "type" IN ('sale_retail', 'sale_wholesale')
-        AND "created_by" IS NOT NULL
-        AND TRIM("created_by") <> ''
-      LIMIT 200
-    `;
-
-    const [items, logs, saleLogs, customerStaffRows, logStaffRows] = await Promise.all([
-      itemsPromise,
-      logsPromise,
-      saleLogsPromise,
-      customerStaffPromise,
-      logStaffPromise,
-    ]);
+    const [items, logs, saleLogs] = await Promise.all([itemsPromise, logsPromise, saleLogsPromise]);
     const lowStockCount = items.filter((item) => Number(item.stock_qty) <= Number(item.min_stock)).length;
-
-    const ignoredNames = new Set([
-      'admin',
-      'ban quản trị (admin)',
-      'nhân viên',
-      'google form',
-      'quản trị',
-      'kế toán',
-    ]);
-    const staffSet = new Set<string>();
-    const addStaffNames = (raw?: string | null) => {
-      if (!raw) return;
-      for (const part of raw.split(',')) {
-        const cleaned = part.trim();
-        const lower = cleaned.toLowerCase();
-        if (
-          cleaned &&
-          !ignoredNames.has(lower) &&
-          !lower.startsWith('chi nhánh ') &&
-          !lower.startsWith('cn')
-        ) {
-          staffSet.add(cleaned);
-        }
-      }
-    };
-    customerStaffRows.forEach((r) => addStaffNames(r.staffName));
-    logStaffRows.forEach((r) => addStaffNames(r.created_by));
-    const staffNames = Array.from(staffSet).sort((a, b) => a.localeCompare(b, 'vi'));
 
     return res.status(200).json({
       success: true,
       data: {
         items: toJsonSafe(items),
         lowStockCount,
-        staffNames,
+        staffNames: SALES_STAFF,
         logs: logs ? toJsonSafe(logs) : undefined,
         saleLogs: saleLogs ? toJsonSafe(saleLogs) : undefined,
       },
@@ -455,8 +406,6 @@ export const sellSparePart = async (req: AuthenticatedRequest, res: Response) =>
 
   const { sale_type, quantity, unit_price, seller_name, customer_name, customer_phone, note } =
     parsed.data;
-  const actorName = req.user?.fullName || 'Nhân viên';
-  const finalSellerName = (seller_name && seller_name.trim()) || actorName;
 
   try {
     await ensureSparePartTables();
@@ -518,7 +467,7 @@ export const sellSparePart = async (req: AuthenticatedRequest, res: Response) =>
           ${customer_name},
           ${customer_phone},
           ${note || `${saleLabel} ${quantity} ${existing.unit}`},
-          ${finalSellerName}
+          ${seller_name}
         )
       `;
 
@@ -543,7 +492,7 @@ export const sellSparePart = async (req: AuthenticatedRequest, res: Response) =>
 
     await logServerActivity({
       actionType: 'SALE',
-      description: `${result.saleLabel} phụ tùng: [${result.updated.name}] (${result.updated.branch}) x${quantity} ${result.updated.unit} - Người bán: [${finalSellerName}] - Thành tiền: ${result.totalAmount.toLocaleString('vi-VN')}đ (Tồn còn: ${result.updated.stock_qty})`,
+      description: `${result.saleLabel} phụ tùng: [${result.updated.name}] (${result.updated.branch}) x${quantity} ${result.updated.unit} - Người bán: [${seller_name}] - Thành tiền: ${result.totalAmount.toLocaleString('vi-VN')}đ (Tồn còn: ${result.updated.stock_qty})`,
       user: req.user,
       req,
     });
@@ -552,7 +501,7 @@ export const sellSparePart = async (req: AuthenticatedRequest, res: Response) =>
       success: true,
       data: toJsonSafe(result.updated),
       totalAmount: result.totalAmount,
-      message: `Đã xuất ${result.saleLabel.toLowerCase()} ${quantity} ${result.updated.unit} [${result.updated.name}] (Người bán: ${finalSellerName})! Tồn còn: ${result.updated.stock_qty}.`,
+      message: `Đã xuất ${result.saleLabel.toLowerCase()} ${quantity} ${result.updated.unit} [${result.updated.name}] (Người bán: ${seller_name})! Tồn còn: ${result.updated.stock_qty}.`,
     });
   } catch (error) {
     console.error('Error selling spare part:', error);
