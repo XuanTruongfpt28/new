@@ -77,6 +77,8 @@ export const customerBodySchema = z.object({
   batteryNumber: optionalTrimmedString(100),
   imageUrl: optionalSafeUrl,
   formTimestamp: optionalTrimmedString(100),
+  quantity: z.union([z.number(), z.string(), z.null()]).optional(),
+  sparePartId: z.union([z.number(), z.string(), z.null()]).optional(),
 });
 
 export const webhookCustomerSchema = z.object({
@@ -96,6 +98,7 @@ export const webhookCustomerSchema = z.object({
   color: optionalTrimmedString(100),
   frameNumber: optionalTrimmedString(100),
   batteryNumber: optionalTrimmedString(100),
+  quantity: z.union([z.number(), z.string(), z.null()]).optional(),
 });
 
 export const inventoryCreateSchema = z.object({
@@ -173,4 +176,14 @@ export const sparePartSellSchema = z.object({
   customer_name: optionalTrimmedString(150),
   customer_phone: optionalTrimmedString(30),
   note: optionalTrimmedString(500),
+});
+
+export const sparePartTransferSchema = z.object({
+  to_branch: z.string().trim().min(1, 'Vui lòng chọn chi nhánh nhận').max(120),
+  quantity: z.number().int().min(1, 'Số lượng chuyển phải >= 1').max(100000),
+  note: optionalTrimmedString(500),
+});
+
+export const sparePartSyncOrdersSchema = z.object({
+  fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không hợp lệ (YYYY-MM-DD)').optional(),
 });

@@ -17,6 +17,8 @@ import {
   Radio,
   Tabs,
   Tooltip,
+  Row,
+  Col,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -807,11 +809,10 @@ export default function App() {
   const handleOpenAddModal = () => {
     setEditingCustomer(null);
     form.resetFields();
-    if (currentUser) {
-      form.setFieldsValue({
-        branchName: currentUser.branch,
-      });
-    }
+    form.setFieldsValue({
+      branchName: currentUser?.branch,
+      quantity: 1,
+    });
     setIsModalOpen(true);
   };
 
@@ -834,6 +835,7 @@ export default function App() {
       branchName: record.branchName || record.chi_nhanh || '',
       frameNumber: record.frameNumber || record.so_khung || '',
       batteryNumber: record.batteryNumber || record.so_pin || '',
+      quantity: 1,
     });
     setIsModalOpen(true);
   };
@@ -858,6 +860,17 @@ export default function App() {
             : 'Chưa có số khung xe hợp lệ trong kho! Đã đánh dấu chấm đỏ để kiểm tra lại.',
           5
         );
+      }
+
+      if (res.data?.sparePartSoldSynced && res.data?.sparePartSyncMessage) {
+        message.success(res.data.sparePartSyncMessage, 5);
+      } else if (
+        res.data?.sparePartSync?.applicable &&
+        !res.data?.sparePartSync?.deducted &&
+        !res.data?.sparePartSync?.alreadySynced &&
+        res.data?.sparePartSyncMessage
+      ) {
+        message.warning(res.data.sparePartSyncMessage, 6);
       }
 
       setIsModalOpen(false);
@@ -1787,13 +1800,35 @@ export default function App() {
           <Form.Item name="batteryNumber" label="Số Acquy">
             <Input placeholder="Nhập số acquy..." />
           </Form.Item>
-          <Form.Item name="price" label="Giá bán (VNĐ)">
-            <InputNumber
-              style={{ width: '100%' }}
-              formatter={(val) => `${val}`.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}
-              parser={(val) => val?.replace(/\./g, '') as unknown as number}
-            />
-          </Form.Item>
+          <Row gutter={12}>
+            <Col span={10}>
+              <Form.Item name="quantity" label="Số lượng" initialValue={1}>
+                <InputNumber<number> min={1} max={1000} style={{ width: '100%' }} />
+              </Form.Item>
+              <div style={{ marginTop: -12, marginBottom: 12 }}>
+                <Space size={4} wrap>
+                  {[1, 2, 3, 5, 10].map((q) => (
+                    <Button
+                      key={q}
+                      size="small"
+                      onClick={() => form.setFieldsValue({ quantity: q })}
+                    >
+                      {q}
+                    </Button>
+                  ))}
+                </Space>
+              </div>
+            </Col>
+            <Col span={14}>
+              <Form.Item name="price" label="Giá bán (VNĐ)">
+                <InputNumber<number>
+                  style={{ width: '100%' }}
+                  formatter={(val) => `${val}`.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}
+                  parser={(val) => Number(val?.replace(/\./g, '') || 0)}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item name="staffName" label="Nhân viên">
             <Input />
           </Form.Item>

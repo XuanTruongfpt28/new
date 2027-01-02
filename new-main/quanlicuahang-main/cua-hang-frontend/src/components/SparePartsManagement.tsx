@@ -19,6 +19,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -34,6 +35,8 @@ import {
   ReloadOutlined,
   SearchOutlined,
   ShoppingCartOutlined,
+  SwapOutlined,
+  SyncOutlined,
   ToolOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
@@ -98,10 +101,12 @@ export interface SparePartLogItem {
   category?: string | null;
   unit?: string | null;
   branch: string;
-  type: 'import' | 'sale_retail' | 'sale_wholesale' | 'adjust';
+  to_branch?: string | null;
+  type: 'import' | 'sale_retail' | 'sale_wholesale' | 'adjust' | 'transfer';
   quantity: number;
   unit_price: number;
   total_amount: number;
+  customer_id?: number | null;
   customer_name?: string | null;
   customer_phone?: string | null;
   note?: string | null;
@@ -117,6 +122,7 @@ interface SparePartAnalyticsData {
   wholesaleQty: number;
   wholesaleRevenue: number;
   totalImportedQty: number;
+  totalTransferredQty?: number;
   lowStockCount: number;
   lowStockItems: SparePartItem[];
   branchSummary: {
@@ -147,8 +153,35 @@ interface SparePartsManagementProps {
 
 const formatCurrency = (val?: number | null) => `${Number(val || 0).toLocaleString('vi-VN')} đ`;
 
+const QUICK_QTY_OPTIONS = [1, 2, 3, 5, 10, 20];
+
+const normalizeBranchName = (raw?: string | null): string => {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const lower = s.toLowerCase();
+  if (lower.includes('lấp vò 5') || lower.includes('lap vo 5') || lower.includes('cn5') || lower.includes('cn 5')) {
+    return 'Lấp Vò 5';
+  }
+  if (lower.includes('lấp vò') || lower.includes('lap vo') || lower.includes('cn1') || lower.includes('cn 1')) {
+    return 'Lấp Vò';
+  }
+  if (lower.includes('mỹ luông 4') || lower.includes('my luong 4') || lower.includes('cn4') || lower.includes('cn 4')) {
+    return 'Mỹ Luông 4';
+  }
+  if (lower.includes('mỹ luông') || lower.includes('my luong') || lower.includes('cn3') || lower.includes('cn 3')) {
+    return 'Mỹ Luông 3';
+  }
+  if (lower.includes('chợ mới') || lower.includes('cho moi') || lower.includes('cn2') || lower.includes('cn 2')) {
+    return 'Chợ Mới';
+  }
+  return s;
+};
+
 export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps) => {
   const isAdmin = currentUser.role === 'admin';
+  const userBranch = normalizeBranchName(currentUser.branch);
+  const canOperateOnBranch = (branch?: string | null) =>
+    isAdmin || (Boolean(userBranch) && normalizeBranchName(branch) === userBranch);
 
   const [parts, setParts] = useState<SparePartItem[]>([]);
   const [logs, setLogs] = useState<SparePartLogItem[]>([]);
@@ -177,6 +210,16 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
   const [isSellModalOpen, setIsSellModalOpen] = useState(false);
   const [selectedSellPart, setSelectedSellPart] = useState<SparePartItem | null>(null);
   const [sellForm] = Form.useForm();
+
+  // Transfer modal (Chuyển kho chi nhánh)
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  const [selectedTransferPart, setSelectedTransferPart] = useState<SparePartItem | null>(null);
+  const [transferForm] = Form.useForm();
+
+  // Sync battery orders modal (Đồng bộ đơn Khách mua Acquy từ trang Khách hàng)
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [syncDate, setSyncDate] = useState<Dayjs | null>(dayjs());
+  const [syncingOrders, setSyncingOrders] = useState(false);
 
   // Separate Spare Parts Revenue Analytics (Admin / Út)
   const [analyticsMode, setAnalyticsMode] = useState<'day' | 'month'>('month');
@@ -387,6 +430,68 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
     }
   };
 
+  const handleOpenTransferModal = (record: SparePartItem) => {
+    setSelectedTransferPart(record);
+    transferForm.resetFields();
+    const firstTarget = BRANCH_OPTIONS.find(
+      (b) => normalizeBranchName(b.value) !== normalizeBranchName(record.branch)
+    )?.value;
+    transferForm.setFieldsValue({
+      to_branch: firstTarget,
+      quantity: 1,
+      note: '',
+    });
+    setIsTransferModalOpen(true);
+  };
+
+  const handleSubmitTransfer = async (values: any) => {
+    if (!selectedTransferPart) return;
+    setSubmitting(true);
+    try {
+      const res = await sparePartService.transferStock(selectedTransferPart.id, values);
+      message.success(res.data?.message || 'Chuyển kho phụ tùng thành công!');
+      setIsTransferModalOpen(false);
+      transferForm.resetFields();
+      await fetchParts(activeSubTab === 'logs');
+      if (isAdmin && activeSubTab === 'revenue') {
+        fetchAnalytics();
+      }
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Chuyển kho thất bại!');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSyncCustomerOrders = async () => {
+    setSyncingOrders(true);
+    try {
+      const fromDateStr = syncDate ? syncDate.format('YYYY-MM-DD') : undefined;
+      const res = await sparePartService.syncCustomerOrders(fromDateStr);
+      const data = res.data;
+      if (data?.syncedCount > 0) {
+        message.success(data.message || `Đã đồng bộ trừ kho ${data.syncedCount} đơn acquy!`);
+      } else {
+        message.info(data?.message || 'Không có đơn acquy mới nào cần đồng bộ thêm.');
+      }
+      if (data?.unmatchedCount > 0 || data?.insufficientCount > 0) {
+        message.warning(
+          `Lưu ý: ${data.unmatchedCount || 0} đơn chưa khớp tên bình, ${data.insufficientCount || 0} đơn không đủ tồn kho.`,
+          6
+        );
+      }
+      setIsSyncModalOpen(false);
+      await fetchParts(activeSubTab === 'logs');
+      if (isAdmin && activeSubTab === 'revenue') {
+        fetchAnalytics();
+      }
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Đồng bộ đơn acquy thất bại!');
+    } finally {
+      setSyncingOrders(false);
+    }
+  };
+
   const handleExportPriceStockExcel = async () => {
     if (filteredParts.length === 0) {
       message.warning('Không có dữ liệu phụ tùng để xuất!');
@@ -468,6 +573,8 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
         return <Tag color="purple">🏪 Bán đại lý</Tag>;
       case 'adjust':
         return <Tag color="orange">⚙️ Điều chỉnh</Tag>;
+      case 'transfer':
+        return <Tag color="geekblue">🔄 Chuyển kho</Tag>;
       default:
         return <Tag>{type}</Tag>;
     }
@@ -633,6 +740,14 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
 
                   <Space wrap>
                     <Button
+                      icon={<SyncOutlined />}
+                      style={{ borderColor: '#722ed1', color: '#722ed1' }}
+                      onClick={() => setIsSyncModalOpen(true)}
+                    >
+                      Đồng bộ đơn Acquy
+                    </Button>
+
+                    <Button
                       type="primary"
                       icon={<FileExcelOutlined />}
                       style={{ backgroundColor: '#217346', borderColor: '#217346' }}
@@ -730,54 +845,82 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                     {
                       title: 'THAO TÁC',
                       key: 'actions',
-                      width: isAdmin ? 290 : 130,
+                      width: isAdmin ? 380 : 215,
                       align: 'center',
-                      render: (_, record) => (
-                        <Space size="small" wrap>
-                          <Button
-                            type="primary"
-                            size="small"
-                            icon={<ShoppingCartOutlined />}
-                            disabled={Number(record.stock_qty) <= 0}
-                            onClick={() => handleOpenSellModal(record)}
-                          >
-                            Xuất bán
-                          </Button>
+                      render: (_, record) => {
+                        const allowedBranch = canOperateOnBranch(record.branch);
+                        const outOfStock = Number(record.stock_qty) <= 0;
+                        const disabledReason = !allowedBranch
+                          ? `Bạn thuộc chi nhánh ${userBranch || currentUser.branch}, chỉ được xuất/chuyển kho tại chi nhánh của mình`
+                          : outOfStock
+                            ? 'Đã hết tồn kho'
+                            : '';
 
-                          {isAdmin && (
-                            <>
+                        return (
+                          <Space size="small" wrap>
+                            <Tooltip title={disabledReason}>
+                              <Button
+                                type="primary"
+                                size="small"
+                                icon={<ShoppingCartOutlined />}
+                                disabled={!allowedBranch || outOfStock}
+                                onClick={() => handleOpenSellModal(record)}
+                              >
+                                Xuất bán
+                              </Button>
+                            </Tooltip>
+
+                            <Tooltip title={disabledReason || 'Chuyển hàng sang chi nhánh khác'}>
                               <Button
                                 size="small"
-                                style={{ borderColor: '#52c41a', color: '#389e0d' }}
-                                icon={<InboxOutlined />}
-                                onClick={() => handleOpenImportModal(record)}
+                                style={
+                                  allowedBranch && !outOfStock
+                                    ? { borderColor: '#1677ff', color: '#1677ff' }
+                                    : undefined
+                                }
+                                icon={<SwapOutlined />}
+                                disabled={!allowedBranch || outOfStock}
+                                onClick={() => handleOpenTransferModal(record)}
                               >
-                                Nhập kho
+                                Chuyển kho
                               </Button>
-                              <Button
-                                type="link"
-                                size="small"
-                                icon={<EditOutlined />}
-                                onClick={() => handleOpenEditPart(record)}
-                              >
-                                Sửa
-                              </Button>
-                              <Popconfirm
-                                title="Xóa phụ tùng"
-                                description={`Bạn có chắc chắn muốn xóa [${record.name}]?`}
-                                onConfirm={() => handleDeletePart(record)}
-                                okText="Xóa"
-                                cancelText="Hủy"
-                                okButtonProps={{ danger: true }}
-                              >
-                                <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-                                  Xóa
+                            </Tooltip>
+
+                            {isAdmin && (
+                              <>
+                                <Button
+                                  size="small"
+                                  style={{ borderColor: '#52c41a', color: '#389e0d' }}
+                                  icon={<InboxOutlined />}
+                                  onClick={() => handleOpenImportModal(record)}
+                                >
+                                  Nhập kho
                                 </Button>
-                              </Popconfirm>
-                            </>
-                          )}
-                        </Space>
-                      ),
+                                <Button
+                                  type="link"
+                                  size="small"
+                                  icon={<EditOutlined />}
+                                  onClick={() => handleOpenEditPart(record)}
+                                >
+                                  Sửa
+                                </Button>
+                                <Popconfirm
+                                  title="Xóa phụ tùng"
+                                  description={`Bạn có chắc chắn muốn xóa [${record.name}]?`}
+                                  onConfirm={() => handleDeletePart(record)}
+                                  okText="Xóa"
+                                  cancelText="Hủy"
+                                  okButtonProps={{ danger: true }}
+                                >
+                                  <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                                    Xóa
+                                  </Button>
+                                </Popconfirm>
+                              </>
+                            )}
+                          </Space>
+                        );
+                      },
                     },
                   ]}
                 />
@@ -835,8 +978,17 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                     {
                       title: 'CHI NHÁNH',
                       dataIndex: 'branch',
-                      width: 120,
-                      render: (b) => <Tag color="blue">{b}</Tag>,
+                      width: 175,
+                      render: (b, r) =>
+                        r.to_branch ? (
+                          <Space size={4} wrap>
+                            <Tag color="blue">{b}</Tag>
+                            <span>→</span>
+                            <Tag color="geekblue">{r.to_branch}</Tag>
+                          </Space>
+                        ) : (
+                          <Tag color="blue">{b}</Tag>
+                        ),
                     },
                     {
                       title: 'SL',
@@ -861,11 +1013,14 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                       dataIndex: 'total_amount',
                       align: 'right',
                       width: 135,
-                      render: (v, r) => (
-                        <Text strong style={{ color: r.type === 'import' ? '#595959' : '#389e0d' }}>
-                          {formatCurrency(v)}
-                        </Text>
-                      ),
+                      render: (v, r) =>
+                        r.type === 'transfer' ? (
+                          <Text type="secondary">Nội bộ</Text>
+                        ) : (
+                          <Text strong style={{ color: r.type === 'import' ? '#595959' : '#389e0d' }}>
+                            {formatCurrency(v)}
+                          </Text>
+                        ),
                     },
                     {
                       title: 'KHÁCH / GHI CHÚ',
@@ -1257,8 +1412,24 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
             label={`Số lượng nhập (${selectedImportPart?.unit || 'Cái'})`}
             rules={[{ required: true, message: 'Nhập số lượng!' }]}
           >
-            <InputNumber min={1} max={100000} style={{ width: '100%' }} />
+            <InputNumber<number> min={1} max={100000} style={{ width: '100%' }} />
           </Form.Item>
+          <div style={{ marginTop: -12, marginBottom: 14 }}>
+            <Space size={6} wrap>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                Chọn nhanh:
+              </Text>
+              {QUICK_QTY_OPTIONS.map((q) => (
+                <Button
+                  key={q}
+                  size="small"
+                  onClick={() => importForm.setFieldsValue({ quantity: q })}
+                >
+                  +{q}
+                </Button>
+              ))}
+            </Space>
+          </div>
           <Form.Item name="unit_price" label="Đơn giá nhập (VNĐ)">
             <InputNumber<number>
               min={0}
@@ -1332,7 +1503,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                 label={`Số lượng (${selectedSellPart?.unit || 'Cái'})`}
                 rules={[{ required: true, message: 'Nhập số lượng!' }]}
               >
-                <InputNumber
+                <InputNumber<number>
                   min={1}
                   max={Math.max(1, Number(selectedSellPart?.stock_qty) || 1)}
                   style={{ width: '100%' }}
@@ -1350,6 +1521,45 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
               </Form.Item>
             </Col>
           </Row>
+
+          <div
+            style={{
+              marginTop: -10,
+              marginBottom: 14,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8,
+            }}
+          >
+            <Space size={4} wrap>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                SL nhanh:
+              </Text>
+              {QUICK_QTY_OPTIONS.map((q) => (
+                <Button
+                  key={q}
+                  size="small"
+                  disabled={q > Number(selectedSellPart?.stock_qty || 0)}
+                  onClick={() => sellForm.setFieldsValue({ quantity: q })}
+                >
+                  {q}
+                </Button>
+              ))}
+            </Space>
+            <Form.Item noStyle shouldUpdate>
+              {({ getFieldValue }) => {
+                const qty = Number(getFieldValue('quantity')) || 0;
+                const unitPrice = Number(getFieldValue('unit_price')) || 0;
+                return (
+                  <Text strong style={{ color: '#389e0d' }}>
+                    Thành tiền: {formatCurrency(qty * unitPrice)}
+                  </Text>
+                );
+              }}
+            </Form.Item>
+          </div>
 
           <Row gutter={12}>
             <Col span={12}>
@@ -1375,6 +1585,130 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
             </Button>
           </div>
         </Form>
+      </Modal>
+
+      {/* MODAL CHUYỂN KHO PHỤ TÙNG / BÌNH SANG CHI NHÁNH KHÁC */}
+      <Modal
+        title={`Chuyển Kho Sang Chi Nhánh: ${selectedTransferPart?.name || ''}`}
+        open={isTransferModalOpen}
+        onCancel={() => setIsTransferModalOpen(false)}
+        footer={null}
+        destroyOnClose
+        width={480}
+      >
+        <Form
+          form={transferForm}
+          layout="vertical"
+          onFinish={handleSubmitTransfer}
+          style={{ marginTop: 12 }}
+        >
+          <Alert
+            type="info"
+            style={{ marginBottom: 12 }}
+            message={`Kho xuất: ${selectedTransferPart?.branch} • Còn trong kho: ${selectedTransferPart?.stock_qty} ${selectedTransferPart?.unit}`}
+          />
+
+          <Form.Item
+            name="to_branch"
+            label="Chi nhánh nhận hàng"
+            rules={[{ required: true, message: 'Vui lòng chọn chi nhánh nhận!' }]}
+          >
+            <Select
+              options={BRANCH_OPTIONS.filter(
+                (b) => normalizeBranchName(b.value) !== normalizeBranchName(selectedTransferPart?.branch)
+              )}
+              placeholder="Chọn chi nhánh nhận..."
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="quantity"
+            label={`Số lượng chuyển (${selectedTransferPart?.unit || 'Cái'})`}
+            rules={[{ required: true, message: 'Nhập số lượng!' }]}
+          >
+            <InputNumber<number>
+              min={1}
+              max={Math.max(1, Number(selectedTransferPart?.stock_qty) || 1)}
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+
+          <div style={{ marginTop: -10, marginBottom: 14 }}>
+            <Space size={6} wrap>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                Chọn nhanh:
+              </Text>
+              {QUICK_QTY_OPTIONS.map((q) => (
+                <Button
+                  key={q}
+                  size="small"
+                  disabled={q > Number(selectedTransferPart?.stock_qty || 0)}
+                  onClick={() => transferForm.setFieldsValue({ quantity: q })}
+                >
+                  {q}
+                </Button>
+              ))}
+            </Space>
+          </div>
+
+          <Form.Item name="note" label="Ghi chú chuyển kho">
+            <Input.TextArea rows={2} placeholder="Giao chi nhánh, người nhận, lý do điều chuyển..." />
+          </Form.Item>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button onClick={() => setIsTransferModalOpen(false)}>Hủy</Button>
+            <Button
+              type="primary"
+              htmlType="submit"
+              loading={submitting}
+              icon={<SwapOutlined />}
+            >
+              Xác Nhận Chuyển Kho
+            </Button>
+          </div>
+        </Form>
+      </Modal>
+
+      {/* MODAL ĐỒNG BỘ ĐƠN KHÁCH MUA ACQUY TỪ TRANG KHÁCH HÀNG */}
+      <Modal
+        title="Đồng Bộ Đơn Khách Mua Acquy Từ Trang Khách Hàng"
+        open={isSyncModalOpen}
+        onCancel={() => setIsSyncModalOpen(false)}
+        footer={null}
+        destroyOnClose
+        width={460}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%', marginTop: 8 }}>
+          <Alert
+            type="info"
+            showIcon
+            message="Hệ thống sẽ rà soát các đơn [Khách mua Acquy] bên Quản lý khách hàng chưa trừ kho phụ tùng để tự động trừ tồn kho đúng chi nhánh (chống trừ trùng lặp)."
+          />
+          <div>
+            <Text strong style={{ display: 'block', marginBottom: 6 }}>
+              Đồng bộ các đơn từ ngày:
+            </Text>
+            <DatePicker
+              value={syncDate}
+              onChange={(d) => setSyncDate(d)}
+              format="DD/MM/YYYY"
+              style={{ width: '100%' }}
+              placeholder="Chọn ngày bắt đầu (hoặc xóa trống để quét 500 đơn gần nhất)"
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+            <Button onClick={() => setIsSyncModalOpen(false)}>Hủy</Button>
+            <Button
+              type="primary"
+              icon={<SyncOutlined />}
+              loading={syncingOrders}
+              style={{ backgroundColor: '#722ed1', borderColor: '#722ed1' }}
+              onClick={handleSyncCustomerOrders}
+            >
+              Bắt Đầu Đồng Bộ &amp; Trừ Kho
+            </Button>
+          </div>
+        </Space>
       </Modal>
     </div>
   );

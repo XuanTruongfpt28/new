@@ -106,6 +106,12 @@ export const sparePartService = {
       note?: string;
     }
   ) => api.post(`/spare-parts/${id}/sell`, data),
+  transferStock: (
+    id: number,
+    data: { to_branch: string; quantity: number; note?: string }
+  ) => api.post(`/spare-parts/${id}/transfer`, data),
+  syncCustomerOrders: (fromDate?: string) =>
+    api.post('/spare-parts/sync-customer-orders', fromDate ? { fromDate } : {}),
   getAnalytics: (params: { mode: 'day' | 'month'; date: string; branch: string }) =>
     api.get('/spare-parts/analytics', { params }),
 };

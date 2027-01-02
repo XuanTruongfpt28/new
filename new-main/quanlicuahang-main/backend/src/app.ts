@@ -19,6 +19,7 @@ import {
 import { errorHandler } from './middlewares/errorHandler';
 import { logServerActivity } from './utils/activityLogger';
 import { cleanFrameStr, isBatteryOnlyOrder, tryDeductInventoryByFrame } from './utils/inventorySync';
+import { tryDeductSparePartByCustomerOrder } from './utils/sparePartSync';
 import {
   customerBodySchema,
   parsePositiveIntId,
@@ -174,6 +175,8 @@ app.post('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: R
       batteryNumber,
       imageUrl,
       formTimestamp,
+      quantity,
+      sparePartId,
     } = parsed.data;
 
     const fullVehicle = vehicleName || [brand, model].filter(Boolean).join(' ') || null;
@@ -214,12 +217,31 @@ app.post('/api/customers', requireAuth, async (req: AuthenticatedRequest, res: R
       model,
     });
 
+    const sparePartSync = await tryDeductSparePartByCustomerOrder({
+      customerId: newCustomer.id,
+      fullName,
+      phone,
+      branchName: branch,
+      vehicleName: fullVehicle,
+      brand,
+      model,
+      color,
+      price: safePrice,
+      quantity,
+      sparePartId: sparePartId != null && sparePartId !== '' ? parsePositiveIntId(String(sparePartId)) : null,
+      staffName,
+      actorName: req.user?.fullName || staffName || 'Nhân viên',
+    });
+
     return res.status(201).json({
       success: true,
       data: newCustomer,
       inventoryMatched: syncResult.matched,
       inventorySoldSynced: syncResult.deducted,
       frameNeedsCheck: !syncResult.matched,
+      sparePartSync,
+      sparePartSoldSynced: sparePartSync.deducted,
+      sparePartSyncMessage: sparePartSync.message,
     });
   } catch (error) {
     console.error('Error creating customer:', error);
@@ -256,6 +278,8 @@ app.put('/api/customers/:id', requireAuth, async (req: AuthenticatedRequest, res
       branchName,
       frameNumber,
       batteryNumber,
+      quantity,
+      sparePartId,
     } = parsed.data;
 
     const fullVehicle = vehicleName || [brand, model].filter(Boolean).join(' ') || null;
@@ -284,14 +308,31 @@ app.put('/api/customers/:id', requireAuth, async (req: AuthenticatedRequest, res
       req,
     });
 
+    const resolvedBranch = branchName || req.user?.branch || 'Chợ Mới';
     const syncResult = await tryDeductInventoryByFrame({
       frameNumber,
       fullName,
-      branch: branchName || req.user?.branch || 'Chợ Mới',
+      branch: resolvedBranch,
       actorName: req.user?.fullName || 'Nhân viên',
       vehicleName: fullVehicle,
       brand,
       model,
+    });
+
+    const sparePartSync = await tryDeductSparePartByCustomerOrder({
+      customerId: updatedCustomer.id,
+      fullName,
+      phone,
+      branchName: resolvedBranch,
+      vehicleName: fullVehicle,
+      brand,
+      model,
+      color,
+      price: safePrice,
+      quantity,
+      sparePartId: sparePartId != null && sparePartId !== '' ? parsePositiveIntId(String(sparePartId)) : null,
+      staffName,
+      actorName: req.user?.fullName || staffName || 'Nhân viên',
     });
 
     return res.status(200).json({
@@ -300,6 +341,9 @@ app.put('/api/customers/:id', requireAuth, async (req: AuthenticatedRequest, res
       inventoryMatched: syncResult.matched,
       inventorySoldSynced: syncResult.deducted,
       frameNeedsCheck: !syncResult.matched,
+      sparePartSync,
+      sparePartSoldSynced: sparePartSync.deducted,
+      sparePartSyncMessage: sparePartSync.message,
     });
   } catch (error: any) {
     if (error?.code === 'P2025') {
@@ -376,6 +420,7 @@ app.post(
         color,
         frameNumber,
         batteryNumber,
+        quantity,
       } = parsed.data;
 
       const fullVehicle = [brand, model].filter(Boolean).join(' ').trim() || vehicleName || null;
@@ -408,12 +453,30 @@ app.post(
         model,
       });
 
+      const sparePartSync = await tryDeductSparePartByCustomerOrder({
+        customerId: newCustomer.id,
+        fullName,
+        phone,
+        branchName: branchName || 'Chợ Mới',
+        vehicleName: fullVehicle,
+        brand,
+        model,
+        color,
+        price: parsedPrice,
+        quantity,
+        staffName,
+        actorName: staffName || 'Google Form',
+      });
+
       return res.status(201).json({
         success: true,
         data: newCustomer,
         inventoryMatched: syncResult.matched,
         inventorySoldSynced: syncResult.deducted,
         frameNeedsCheck: !syncResult.matched,
+        sparePartSync,
+        sparePartSoldSynced: sparePartSync.deducted,
+        sparePartSyncMessage: sparePartSync.message,
       });
     } catch (error) {
       console.error('Error processing webhook:', error);

@@ -16,9 +16,11 @@ export const isBatteryOnlyOrder = (params: {
   const combined = `${brand} ${model}`.trim();
 
   return (
-    fullVName === 'khách mua acquy' ||
-    brand === 'khách mua acquy' ||
-    combined === 'khách mua acquy'
+    fullVName.includes('khách mua acquy') ||
+    brand.includes('khách mua acquy') ||
+    combined.includes('khách mua acquy') ||
+    fullVName.includes('khách mua bình') ||
+    fullVName.includes('mua acquy')
   );
 };
 
