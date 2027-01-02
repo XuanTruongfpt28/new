@@ -106,6 +106,7 @@ export const sparePartService = {
       sale_type: 'sale_retail' | 'sale_wholesale';
       quantity: number;
       unit_price?: number;
+      seller_name?: string;
       customer_name?: string;
       customer_phone?: string;
       note?: string;

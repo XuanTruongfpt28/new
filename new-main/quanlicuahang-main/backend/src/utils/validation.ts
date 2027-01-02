@@ -173,6 +173,7 @@ export const sparePartSellSchema = z.object({
   sale_type: z.enum(['sale_retail', 'sale_wholesale']),
   quantity: z.number().int().min(1, 'Số lượng xuất bán phải >= 1').max(100000),
   unit_price: z.number().int().min(0).max(MAX_PG_INT).optional(),
+  seller_name: optionalTrimmedString(120),
   customer_name: optionalTrimmedString(150),
   customer_phone: optionalTrimmedString(30),
   note: optionalTrimmedString(500),

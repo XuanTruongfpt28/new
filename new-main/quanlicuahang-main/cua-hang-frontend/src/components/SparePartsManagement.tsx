@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  AutoComplete,
   Badge,
   Button,
   Card,
@@ -43,6 +44,7 @@ import {
   SyncOutlined,
   ToolOutlined,
   UploadOutlined,
+  UserOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -299,10 +301,19 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
 
   const [parts, setParts] = useState<SparePartItem[]>([]);
   const [logs, setLogs] = useState<SparePartLogItem[]>([]);
+  const [saleLogsAll, setSaleLogsAll] = useState<SparePartLogItem[]>([]);
+  const [staffNames, setStaffNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<string>('catalog');
   const [logsLoaded, setLogsLoaded] = useState(false);
+
+  // Sales history filters (Ai đã bán món gì, ngày nào)
+  const [salesSellerFilter, setSalesSellerFilter] = useState<string>('all');
+  const [salesTypeFilter, setSalesTypeFilter] = useState<'all' | 'sale_retail' | 'sale_wholesale'>('all');
+  const [salesDateRange, setSalesDateRange] = useState<[Dayjs | null, Dayjs | null]>([null, null]);
+  const [salesSearchText, setSalesSearchText] = useState<string>('');
+  const [lastSellerName, setLastSellerName] = useState<string>('');
 
   // Filters (nhân viên mặc định xem đúng kho chi nhánh mình)
   const [filterBranch, setFilterBranch] = useState<string>(() =>
@@ -353,14 +364,20 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsData, setAnalyticsData] = useState<SparePartAnalyticsData | null>(null);
 
-  const fetchParts = async (withLogs = activeSubTab === 'logs') => {
+  const fetchParts = async (
+    withLogs = activeSubTab === 'logs' || activeSubTab === 'sales' || logsLoaded
+  ) => {
     setLoading(true);
     try {
       const res = await sparePartService.getAll(withLogs);
       if (res.data?.success && res.data.data) {
         setParts(res.data.data.items || []);
+        if (Array.isArray(res.data.data.staffNames)) {
+          setStaffNames(res.data.data.staffNames);
+        }
         if (Array.isArray(res.data.data.logs)) {
           setLogs(res.data.data.logs);
+          setSaleLogsAll(res.data.data.saleLogs || []);
           setLogsLoaded(true);
         }
       }
@@ -464,6 +481,52 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
     });
   }, [branchScopedParts, filterCategory, onlyLowStock, searchText]);
 
+  const staffSuggestions = useMemo(() => {
+    const set = new Set<string>(staffNames);
+    saleLogsAll.forEach((l) => {
+      const seller = (l.created_by || '').trim();
+      if (seller) set.add(seller);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [staffNames, saleLogsAll]);
+
+  const filteredSalesLogs = useMemo(() => {
+    const q = salesSearchText.trim().toLowerCase();
+    const [startD, endD] = salesDateRange;
+    const startMs = startD ? startD.startOf('day').valueOf() : null;
+    const endMs = endD ? endD.endOf('day').valueOf() : null;
+
+    return saleLogsAll.filter((l) => {
+      if (filterBranch !== 'all' && normalizeBranchName(l.branch) !== filterBranch) return false;
+      if (salesTypeFilter !== 'all' && l.type !== salesTypeFilter) return false;
+      if (salesSellerFilter !== 'all' && (l.created_by || '').trim() !== salesSellerFilter) return false;
+      if (startMs !== null || endMs !== null) {
+        const t = dayjs(l.created_at).valueOf();
+        if (startMs !== null && t < startMs) return false;
+        if (endMs !== null && t > endMs) return false;
+      }
+      if (!q) return true;
+      return (
+        l.part_name.toLowerCase().includes(q) ||
+        (l.part_code || '').toLowerCase().includes(q) ||
+        (l.created_by || '').toLowerCase().includes(q) ||
+        (l.customer_name || '').toLowerCase().includes(q) ||
+        (l.customer_phone || '').toLowerCase().includes(q) ||
+        (l.note || '').toLowerCase().includes(q)
+      );
+    });
+  }, [saleLogsAll, filterBranch, salesTypeFilter, salesSellerFilter, salesDateRange, salesSearchText]);
+
+  const filteredSalesSummary = useMemo(() => {
+    let totalQty = 0;
+    let totalAmount = 0;
+    filteredSalesLogs.forEach((l) => {
+      totalQty += Number(l.quantity) || 0;
+      totalAmount += Number(l.total_amount) || 0;
+    });
+    return { count: filteredSalesLogs.length, totalQty, totalAmount };
+  }, [filteredSalesLogs]);
+
   const handleOpenCreatePart = () => {
     setEditingPart(null);
     partForm.resetFields();
@@ -565,6 +628,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
       sale_type: 'sale_retail',
       quantity: 1,
       unit_price: Number(record.retail_price) || 0,
+      seller_name: lastSellerName || undefined,
       customer_name: '',
       customer_phone: '',
       note: '',
@@ -576,11 +640,16 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
     if (!selectedSellPart) return;
     setSubmitting(true);
     try {
-      const res = await sparePartService.sellStock(selectedSellPart.id, values);
+      const cleanSeller = String(values.seller_name || '').trim();
+      if (cleanSeller) setLastSellerName(cleanSeller);
+      const res = await sparePartService.sellStock(selectedSellPart.id, {
+        ...values,
+        seller_name: cleanSeller,
+      });
       message.success(res.data?.message || 'Đã xuất bán phụ tùng!');
       setIsSellModalOpen(false);
       sellForm.resetFields();
-      await fetchParts(activeSubTab === 'logs');
+      await fetchParts(true);
       if (isAdmin && activeSubTab === 'revenue') {
         fetchAnalytics();
       }
@@ -589,6 +658,49 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleExportSalesHistoryExcel = async () => {
+    if (filteredSalesLogs.length === 0) {
+      message.warning('Không có dữ liệu lịch sử bán hàng để xuất!');
+      return;
+    }
+    const XLSX = await import('xlsx');
+    const rows = filteredSalesLogs.map((l, idx) => ({
+      STT: idx + 1,
+      'Ngày Giờ Bán': dayjs(l.created_at).format('DD/MM/YYYY HH:mm'),
+      'Người Bán': sanitizeExcelCell(l.created_by || '---'),
+      'Chi Nhánh': sanitizeExcelCell(l.branch),
+      'Hình Thức': l.type === 'sale_wholesale' ? 'Bán đại lý' : 'Bán lẻ',
+      'Món Đã Bán': sanitizeExcelCell(l.part_name),
+      'ĐVT': sanitizeExcelCell(l.unit || ''),
+      'Số Lượng': Number(l.quantity) || 0,
+      'Đơn Giá (VNĐ)': Number(l.unit_price) || 0,
+      'Thành Tiền (VNĐ)': Number(l.total_amount) || 0,
+      'Khách Hàng': sanitizeExcelCell(l.customer_name || ''),
+      'SĐT': sanitizeExcelCell(l.customer_phone || ''),
+      'Ghi Chú': sanitizeExcelCell(l.note || ''),
+    }));
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    sheet['!cols'] = [
+      { wch: 6 },
+      { wch: 18 },
+      { wch: 22 },
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 28 },
+      { wch: 8 },
+      { wch: 10 },
+      { wch: 15 },
+      { wch: 16 },
+      { wch: 20 },
+      { wch: 14 },
+      { wch: 26 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet, 'LichSuBan_PhuTung');
+    XLSX.writeFile(wb, `Lich_Su_Ban_Phu_Tung_${dayjs().format('DDMMYYYY_HHmm')}.xlsx`);
+    message.success('Đã xuất file Excel Lịch sử bán phụ tùng!');
   };
 
   const handleOpenTransferModal = (record: SparePartItem) => {
@@ -1125,7 +1237,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
         activeKey={activeSubTab}
         onChange={(key) => {
           setActiveSubTab(key);
-          if (key === 'logs' && !logsLoaded) {
+          if ((key === 'logs' || key === 'sales') && !logsLoaded) {
             fetchParts(true);
           }
         }}
@@ -1466,10 +1578,236 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
             ),
           },
           {
+            key: 'sales',
+            label: (
+              <span>
+                <ShoppingCartOutlined /> Lịch Sử Bán (Ai Bán - Ngày Nào)
+                {logsLoaded ? ` (${filteredSalesLogs.length})` : ''}
+              </span>
+            ),
+            children: (
+              <Card size="small" style={{ borderRadius: 10 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    marginBottom: 12,
+                  }}
+                >
+                  <Space wrap>
+                    <Select
+                      value={salesSellerFilter}
+                      onChange={setSalesSellerFilter}
+                      style={{ width: 205 }}
+                      showSearch
+                      optionFilterProp="label"
+                      options={[
+                        { label: '👤 Tất cả người bán', value: 'all' },
+                        ...staffSuggestions.map((s) => ({ label: `👤 ${s}`, value: s })),
+                      ]}
+                    />
+
+                    <Select
+                      value={salesTypeFilter}
+                      onChange={setSalesTypeFilter}
+                      style={{ width: 150 }}
+                      options={[
+                        { label: 'Tất cả hình thức', value: 'all' },
+                        { label: '🛒 Bán lẻ', value: 'sale_retail' },
+                        { label: '🏪 Bán đại lý', value: 'sale_wholesale' },
+                      ]}
+                    />
+
+                    <DatePicker.RangePicker
+                      value={salesDateRange}
+                      onChange={(vals) => setSalesDateRange(vals ? [vals[0], vals[1]] : [null, null])}
+                      format="DD/MM/YYYY"
+                      placeholder={['Từ ngày', 'Đến ngày']}
+                    />
+
+                    <Space size={4}>
+                      <Button
+                        size="small"
+                        onClick={() => setSalesDateRange([dayjs(), dayjs()])}
+                      >
+                        Hôm nay
+                      </Button>
+                      <Button
+                        size="small"
+                        onClick={() => setSalesDateRange([dayjs().startOf('month'), dayjs().endOf('month')])}
+                      >
+                        Tháng này
+                      </Button>
+                      {(salesDateRange[0] || salesDateRange[1]) && (
+                        <Button size="small" type="link" onClick={() => setSalesDateRange([null, null])}>
+                          Tất cả ngày
+                        </Button>
+                      )}
+                    </Space>
+
+                    <Input
+                      placeholder="Tìm món đã bán, người bán, khách..."
+                      prefix={<SearchOutlined style={{ color: '#bfbfbf' }} />}
+                      value={salesSearchText}
+                      onChange={(e) => setSalesSearchText(e.target.value)}
+                      style={{ width: 230 }}
+                      allowClear
+                    />
+                  </Space>
+
+                  <Space wrap>
+                    <Button
+                      icon={<FileExcelOutlined />}
+                      style={{ borderColor: '#217346', color: '#217346' }}
+                      onClick={handleExportSalesHistoryExcel}
+                    >
+                      Xuất Excel Bán Hàng
+                    </Button>
+                    <Button icon={<ReloadOutlined />} onClick={() => fetchParts(true)} loading={loading}>
+                      Tải lại
+                    </Button>
+                  </Space>
+                </div>
+
+                <Row gutter={[12, 12]} style={{ marginBottom: 14 }}>
+                  <Col xs={24} sm={8}>
+                    <Card size="small" style={{ backgroundColor: '#f0f9ff', borderColor: '#bae6fd', borderRadius: 8 }}>
+                      <Statistic
+                        title={<span style={{ fontSize: 12, color: '#0369a1' }}>Số Phiếu Bán (Đang Lọc)</span>}
+                        value={filteredSalesSummary.count}
+                        suffix="phiếu"
+                        valueStyle={{ fontSize: 18, fontWeight: 700, color: '#0284c7' }}
+                      />
+                    </Card>
+                  </Col>
+                  <Col xs={24} sm={8}>
+                    <Card size="small" style={{ backgroundColor: '#faf5ff', borderColor: '#e9d5ff', borderRadius: 8 }}>
+                      <Statistic
+                        title={<span style={{ fontSize: 12, color: '#6b21a8' }}>Tổng Số Lượng Đã Bán</span>}
+                        value={filteredSalesSummary.totalQty}
+                        suffix="món"
+                        valueStyle={{ fontSize: 18, fontWeight: 700, color: '#7e22ce' }}
+                      />
+                    </Card>
+                  </Col>
+                  <Col xs={24} sm={8}>
+                    <Card size="small" style={{ backgroundColor: '#f0fdf4', borderColor: '#bbf7d0', borderRadius: 8 }}>
+                      <Statistic
+                        title={<span style={{ fontSize: 12, color: '#15803d' }}>Tổng Tiền Bán Hàng</span>}
+                        value={filteredSalesSummary.totalAmount}
+                        formatter={(v) => formatCurrency(Number(v))}
+                        valueStyle={{ fontSize: 18, fontWeight: 700, color: '#16a34a' }}
+                      />
+                    </Card>
+                  </Col>
+                </Row>
+
+                <Table<SparePartLogItem>
+                  dataSource={filteredSalesLogs}
+                  rowKey="id"
+                  loading={loading}
+                  pagination={{ pageSize: 15, showSizeChanger: true, pageSizeOptions: ['15', '30', '50'] }}
+                  scroll={{ x: 1050 }}
+                  size="small"
+                  columns={[
+                    {
+                      title: 'NGÀY BÁN',
+                      dataIndex: 'created_at',
+                      width: 135,
+                      render: (d) => (
+                        <div>
+                          <strong>{dayjs(d).format('DD/MM/YYYY')}</strong>
+                          <div style={{ fontSize: 11, color: '#8c8c8c' }}>{dayjs(d).format('HH:mm')}</div>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: 'NGƯỜI ĐÃ BÁN',
+                      dataIndex: 'created_by',
+                      width: 175,
+                      render: (seller) => (
+                        <Tag icon={<UserOutlined />} color="gold" style={{ fontWeight: 600, fontSize: 12 }}>
+                          {seller || 'Chưa rõ'}
+                        </Tag>
+                      ),
+                    },
+                    {
+                      title: 'MÓN ĐÃ BÁN',
+                      key: 'part',
+                      width: 240,
+                      render: (_, r) => (
+                        <div>
+                          <strong>{r.part_name}</strong>
+                          <div style={{ marginTop: 2 }}>
+                            {getLogTypeTag(r.type)}
+                            {r.part_code && (
+                              <Text code style={{ fontSize: 11 }}>
+                                {r.part_code}
+                              </Text>
+                            )}
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: 'CHI NHÁNH',
+                      dataIndex: 'branch',
+                      width: 115,
+                      render: (b) => <Tag color="blue">{b}</Tag>,
+                    },
+                    {
+                      title: 'SL BÁN',
+                      dataIndex: 'quantity',
+                      align: 'center',
+                      width: 90,
+                      render: (q, r) => (
+                        <Tag color="geekblue" style={{ fontWeight: 700 }}>
+                          {q} {r.unit || ''}
+                        </Tag>
+                      ),
+                    },
+                    {
+                      title: 'THÀNH TIỀN',
+                      dataIndex: 'total_amount',
+                      align: 'right',
+                      width: 140,
+                      render: (v, r) => (
+                        <div>
+                          <Text strong style={{ color: '#15803d' }}>
+                            {formatCurrency(v)}
+                          </Text>
+                          <div style={{ fontSize: 11, color: '#8c8c8c' }}>
+                            ĐG: {formatCurrency(r.unit_price)}
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: 'KHÁCH HÀNG / GHI CHÚ',
+                      key: 'note',
+                      render: (_, r) => (
+                        <div style={{ fontSize: 12 }}>
+                          {r.customer_name && (
+                            <div>
+                              <strong>{r.customer_name}</strong> {r.customer_phone ? `(${r.customer_phone})` : ''}
+                            </div>
+                          )}
+                          <span style={{ color: '#595959' }}>{r.note || '---'}</span>
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
+              </Card>
+            ),
+          },
+          {
             key: 'logs',
             label: (
               <span>
-                <HistoryOutlined /> Lịch Sử Nhập / Xuất Bán ({logs.length})
+                <HistoryOutlined /> Tất Cả Lịch Sử Kho ({logs.length})
               </span>
             ),
             children: (
@@ -2022,6 +2360,41 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
             style={{ marginBottom: 12 }}
             message={`Chi nhánh: ${selectedSellPart?.branch} • Còn trong kho: ${selectedSellPart?.stock_qty} ${selectedSellPart?.unit}`}
           />
+
+          <Form.Item
+            name="seller_name"
+            label="Nhân viên đã bán"
+            rules={[{ required: true, message: 'Vui lòng chọn hoặc nhập tên người bán!' }]}
+          >
+            <AutoComplete
+              options={staffSuggestions.map((name) => ({ label: name, value: name }))}
+              filterOption={(inputValue, option) =>
+                stripAccentsLower(String(option?.value || '')).includes(stripAccentsLower(inputValue))
+              }
+              placeholder="Chọn hoặc nhập tên nhân viên bán..."
+              allowClear
+            />
+          </Form.Item>
+
+          {staffSuggestions.length > 0 && (
+            <div style={{ marginTop: -12, marginBottom: 14 }}>
+              <Space size={4} wrap>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  Chọn nhanh NV:
+                </Text>
+                {staffSuggestions.slice(0, 8).map((name) => (
+                  <Button
+                    key={name}
+                    size="small"
+                    icon={<UserOutlined />}
+                    onClick={() => sellForm.setFieldsValue({ seller_name: name })}
+                  >
+                    {name}
+                  </Button>
+                ))}
+              </Space>
+            </div>
+          )}
 
           <Form.Item name="sale_type" label="Hình thức bán" rules={[{ required: true }]}>
             <Radio.Group buttonStyle="solid">
