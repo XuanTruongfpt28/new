@@ -187,3 +187,26 @@ export const sparePartTransferSchema = z.object({
 export const sparePartSyncOrdersSchema = z.object({
   fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không hợp lệ (YYYY-MM-DD)').optional(),
 });
+
+export const sparePartBatchImportSchema = z.object({
+  branch: optionalTrimmedString(120),
+  mode: z.enum(['upsert_overwrite', 'upsert_add', 'create_only']).optional().default('upsert_overwrite'),
+  items: z
+    .array(
+      z.object({
+        code: optionalTrimmedString(60),
+        name: z.string().trim().min(1, 'Tên phụ tùng là bắt buộc').max(200),
+        category: z.string().trim().min(1).max(100).default('Khác'),
+        unit: z.string().trim().min(1).max(40).default('Cái'),
+        branch: optionalTrimmedString(120),
+        retail_price: z.number().int().min(0).max(MAX_PG_INT).optional().default(0),
+        wholesale_price: z.number().int().min(0).max(MAX_PG_INT).optional().default(0),
+        cost_price: z.number().int().min(0).max(MAX_PG_INT).optional().default(0),
+        stock_qty: z.number().int().min(0).max(1000000).optional().default(0),
+        min_stock: z.number().int().min(0).max(100000).optional().default(5),
+        note: optionalTrimmedString(500),
+      })
+    )
+    .min(1, 'Danh sách nhập không được trống')
+    .max(1000, 'Tối đa 1000 mặt hàng mỗi lần nhập'),
+});

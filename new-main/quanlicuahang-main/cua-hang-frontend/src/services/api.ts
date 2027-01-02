@@ -93,6 +93,11 @@ export const sparePartService = {
   create: (data: any) => api.post('/spare-parts', data),
   update: (id: number, data: any) => api.put(`/spare-parts/${id}`, data),
   delete: (id: number) => api.delete(`/spare-parts/${id}`),
+  batchImport: (data: {
+    branch: string;
+    mode: 'upsert_overwrite' | 'upsert_add' | 'create_only';
+    items: any[];
+  }) => api.post('/spare-parts/batch-import', data),
   importStock: (id: number, data: { quantity: number; unit_price?: number; note?: string }) =>
     api.post(`/spare-parts/${id}/import`, data),
   sellStock: (

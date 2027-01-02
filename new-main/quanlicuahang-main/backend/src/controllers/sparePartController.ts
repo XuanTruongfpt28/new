@@ -12,6 +12,7 @@ import {
 } from '../utils/sparePartSync';
 import {
   parsePositiveIntId,
+  sparePartBatchImportSchema,
   sparePartCreateSchema,
   sparePartImportSchema,
   sparePartSellSchema,
@@ -917,5 +918,189 @@ export const getSparePartsAnalytics = async (req: AuthenticatedRequest, res: Res
   } catch (error) {
     console.error('Error loading spare parts analytics:', error);
     return res.status(500).json({ success: false, message: 'Không thể tải báo cáo doanh thu phụ tùng!' });
+  }
+};
+
+export const batchImportSpareParts = async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = sparePartBatchImportSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Dữ liệu nhập Excel phụ tùng không hợp lệ',
+    });
+  }
+
+  const { branch: defaultBranchRaw, mode, items } = parsed.data;
+  const fallbackBranch = normalizeBranchName(defaultBranchRaw || req.user?.branch || 'Chợ Mới');
+  const actorName = req.user?.fullName || 'Quản trị';
+
+  try {
+    await ensureSparePartTables();
+
+    const summary = await prisma.$transaction(async (tx) => {
+      const existingParts = await tx.$queryRaw<SparePartRow[]>`
+        SELECT "id", "code", "name", "category", "unit", "branch", "retail_price", "wholesale_price", "cost_price", "stock_qty", "min_stock", "note"
+        FROM "SparePart"
+      `;
+
+      const byBranchAndName = new Map<string, SparePartRow>();
+      const byBranchAndCode = new Map<string, SparePartRow>();
+
+      const registerPart = (part: SparePartRow) => {
+        const bKey = normalizeBranchName(part.branch).toLowerCase();
+        byBranchAndName.set(`${bKey}__${part.name.trim().toLowerCase()}`, part);
+        if (part.code && part.code.trim()) {
+          byBranchAndCode.set(`${bKey}__${part.code.trim().toLowerCase()}`, part);
+        }
+      };
+
+      for (const p of existingParts) {
+        registerPart(p);
+      }
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+
+      for (const item of items) {
+        const canonicalBranch = normalizeBranchName(item.branch || fallbackBranch);
+        const bKey = canonicalBranch.toLowerCase();
+        const nameKey = `${bKey}__${item.name.trim().toLowerCase()}`;
+        const codeKey = item.code && item.code.trim() ? `${bKey}__${item.code.trim().toLowerCase()}` : null;
+
+        const existing = (codeKey && byBranchAndCode.get(codeKey)) || byBranchAndName.get(nameKey);
+
+        if (!existing) {
+          const inserted = await tx.$queryRaw<SparePartRow[]>`
+            INSERT INTO "SparePart" ("code", "name", "category", "unit", "branch", "retail_price", "wholesale_price", "cost_price", "stock_qty", "min_stock", "note")
+            VALUES (
+              ${item.code || null},
+              ${item.name},
+              ${item.category},
+              ${item.unit},
+              ${canonicalBranch},
+              ${item.retail_price},
+              ${item.wholesale_price},
+              ${item.cost_price},
+              ${item.stock_qty},
+              ${item.min_stock},
+              ${item.note || null}
+            )
+            RETURNING *
+          `;
+          const created = inserted[0];
+          registerPart(created);
+
+          if (item.stock_qty > 0) {
+            const unitPrice = item.cost_price || 0;
+            const totalAmount = BigInt(item.stock_qty) * BigInt(unitPrice);
+            await tx.$executeRaw`
+              INSERT INTO "SparePartLog" ("part_id", "part_code", "part_name", "category", "unit", "branch", "type", "quantity", "unit_price", "total_amount", "note", "created_by")
+              VALUES (
+                ${created.id},
+                ${created.code},
+                ${created.name},
+                ${created.category},
+                ${created.unit},
+                ${canonicalBranch},
+                'import',
+                ${item.stock_qty},
+                ${unitPrice},
+                ${totalAmount},
+                ${item.note || 'Nhập nhanh từ Excel'},
+                ${actorName}
+              )
+            `;
+          }
+          createdCount += 1;
+          continue;
+        }
+
+        if (mode === 'create_only') {
+          skippedCount += 1;
+          continue;
+        }
+
+        const oldQty = Number(existing.stock_qty) || 0;
+        const newQty = mode === 'upsert_add' ? oldQty + item.stock_qty : item.stock_qty;
+        const nextRetail = item.retail_price > 0 ? item.retail_price : Number(existing.retail_price) || 0;
+        const nextWholesale =
+          item.wholesale_price > 0 ? item.wholesale_price : Number(existing.wholesale_price) || 0;
+        const nextCost = item.cost_price > 0 ? item.cost_price : Number(existing.cost_price) || 0;
+        const nextCategory =
+          item.category && item.category !== 'Khác' ? item.category : existing.category;
+        const nextUnit = item.unit && item.unit !== 'Cái' ? item.unit : existing.unit;
+        const nextNote = item.note ? item.note : existing.note;
+
+        await tx.$executeRaw`
+          UPDATE "SparePart"
+          SET
+            "code" = COALESCE(${item.code || null}, "code"),
+            "category" = ${nextCategory},
+            "unit" = ${nextUnit},
+            "retail_price" = ${nextRetail},
+            "wholesale_price" = ${nextWholesale},
+            "cost_price" = ${nextCost},
+            "stock_qty" = ${newQty},
+            "note" = ${nextNote || null},
+            "updated_at" = CURRENT_TIMESTAMP
+          WHERE "id" = ${existing.id}
+        `;
+
+        existing.stock_qty = newQty;
+        existing.retail_price = nextRetail;
+        existing.wholesale_price = nextWholesale;
+        existing.cost_price = nextCost;
+
+        if (newQty !== oldQty) {
+          const isAdd = mode === 'upsert_add' && item.stock_qty > 0;
+          const logType = isAdd ? 'import' : 'adjust';
+          const logQty = isAdd ? item.stock_qty : Math.abs(newQty - oldQty);
+          const logPrice = isAdd ? nextCost : 0;
+          const totalAmount = BigInt(logQty) * BigInt(logPrice);
+          const logNote = isAdd
+            ? `Nhập thêm từ Excel (+${item.stock_qty})`
+            : `Cập nhật tồn Excel: ${oldQty} → ${newQty}${item.note ? ` (${item.note})` : ''}`;
+
+          await tx.$executeRaw`
+            INSERT INTO "SparePartLog" ("part_id", "part_code", "part_name", "category", "unit", "branch", "type", "quantity", "unit_price", "total_amount", "note", "created_by")
+            VALUES (
+              ${existing.id},
+              ${existing.code},
+              ${existing.name},
+              ${nextCategory},
+              ${nextUnit},
+              ${existing.branch},
+              ${logType},
+              ${logQty},
+              ${logPrice},
+              ${totalAmount},
+              ${logNote},
+              ${actorName}
+            )
+          `;
+        }
+
+        updatedCount += 1;
+      }
+
+      return { createdCount, updatedCount, skippedCount };
+    });
+
+    await logServerActivity({
+      actionType: 'IMPORT',
+      description: `Nhập Excel phụ tùng (${fallbackBranch}): tạo mới ${summary.createdCount}, cập nhật ${summary.updatedCount}, bỏ qua ${summary.skippedCount}`,
+      user: req.user,
+      req,
+    });
+
+    return res.status(200).json({
+      success: true,
+      ...summary,
+      message: `Nhập Excel thành công (${fallbackBranch}): Thêm mới ${summary.createdCount}, Cập nhật ${summary.updatedCount}${summary.skippedCount > 0 ? `, Bỏ qua ${summary.skippedCount}` : ''}.`,
+    });
+  } catch (error) {
+    console.error('Error batch importing spare parts:', error);
+    return res.status(500).json({ success: false, message: 'Lỗi khi nhập hàng loạt phụ tùng từ Excel!' });
   }
 };

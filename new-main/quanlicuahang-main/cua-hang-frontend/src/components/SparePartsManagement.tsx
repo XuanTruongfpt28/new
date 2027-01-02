@@ -21,12 +21,15 @@ import {
   Tag,
   Tooltip,
   Typography,
+  Upload,
   message,
 } from 'antd';
 import {
   AlertOutlined,
+  CheckCircleOutlined,
   DeleteOutlined,
   DollarCircleOutlined,
+  DownloadOutlined,
   EditOutlined,
   FileExcelOutlined,
   HistoryOutlined,
@@ -34,10 +37,12 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  ShopOutlined,
   ShoppingCartOutlined,
   SwapOutlined,
   SyncOutlined,
   ToolOutlined,
+  UploadOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -58,13 +63,26 @@ const BRANCH_OPTIONS = [
 const CATEGORY_OPTIONS = [
   { label: 'Ắc quy / Pin', value: 'Ắc quy / Pin' },
   { label: 'Bộ sạc', value: 'Bộ sạc' },
-  { label: 'Động cơ / IC', value: 'Động cơ / IC' },
   { label: 'Lốp / Vành', value: 'Lốp / Vành' },
   { label: 'Phanh / Dây', value: 'Phanh / Dây' },
+  { label: 'Động cơ / IC', value: 'Động cơ / IC' },
   { label: 'Đèn / Còi / Khóa', value: 'Đèn / Còi / Khóa' },
+  { label: 'Quà tặng', value: 'Quà tặng' },
   { label: 'Phụ kiện', value: 'Phụ kiện' },
   { label: 'Khác', value: 'Khác' },
 ];
+
+const CATEGORY_COLORS: Record<string, string> = {
+  'Ắc quy / Pin': 'blue',
+  'Bộ sạc': 'cyan',
+  'Lốp / Vành': 'geekblue',
+  'Phanh / Dây': 'orange',
+  'Động cơ / IC': 'volcano',
+  'Đèn / Còi / Khóa': 'gold',
+  'Quà tặng': 'magenta',
+  'Phụ kiện': 'purple',
+  'Khác': 'default',
+};
 
 const UNIT_OPTIONS = [
   { label: 'Cái', value: 'Cái' },
@@ -155,6 +173,102 @@ const formatCurrency = (val?: number | null) => `${Number(val || 0).toLocaleStri
 
 const QUICK_QTY_OPTIONS = [1, 2, 3, 5, 10, 20];
 
+interface ExcelSparePartPreviewRow {
+  key: string;
+  code: string;
+  name: string;
+  category: string;
+  unit: string;
+  stock_qty: number;
+  retail_price: number;
+  wholesale_price: number;
+  cost_price: number;
+  min_stock: number;
+  note: string;
+  branch?: string;
+}
+
+const stripAccentsLower = (val: string) =>
+  val
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .trim();
+
+const inferSparePartCategory = (name: string): string => {
+  const s = stripAccentsLower(name);
+  if (s.includes('acquy') || s.includes('ac quy') || s.includes('binh') || s.includes('pin')) {
+    return 'Ắc quy / Pin';
+  }
+  if (s.includes('sac')) {
+    return 'Bộ sạc';
+  }
+  if (s.includes('ruot') || s.includes('vo xe') || s.includes('lop') || s.includes('vanh')) {
+    return 'Lốp / Vành';
+  }
+  if (s.includes('day thang') || s.includes('phanh') || s.includes('bo thang')) {
+    return 'Phanh / Dây';
+  }
+  if (
+    s.includes('ao mua') ||
+    s.includes('ly giu nhiet') ||
+    s.includes('tui xach') ||
+    s.includes('tham') ||
+    s.includes('qua')
+  ) {
+    return 'Quà tặng';
+  }
+  if (s.includes('den') || s.includes('coi') || s.includes('khoa')) {
+    return 'Đèn / Còi / Khóa';
+  }
+  if (s.includes('dong co') || s.includes('ic ') || s.endsWith(' ic') || s.includes('bac dan')) {
+    return 'Động cơ / IC';
+  }
+  if (
+    s.includes('kinh') ||
+    s.includes('guong') ||
+    s.includes('ro') ||
+    s.includes('ghe') ||
+    s.includes('tua lung') ||
+    s.includes('phu tung')
+  ) {
+    return 'Phụ kiện';
+  }
+  return 'Khác';
+};
+
+const inferSparePartUnit = (name: string): string => {
+  const s = stripAccentsLower(name);
+  if (s.includes('theo bo')) return 'Bộ';
+  if (s.includes('acquy') || s.includes('ac quy')) return 'Bình';
+  if (s.includes('kinh') || s.includes('guong')) return 'Cặp';
+  if (s.includes('day')) return 'Sợi';
+  return 'Cái';
+};
+
+const parseFlexNumber = (raw: unknown): number => {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
+  const cleaned = String(raw ?? '').replace(/[^0-9.-]/g, '');
+  if (!cleaned) return 0;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+};
+
+const pickExcelCol = (row: Record<string, unknown>, aliases: string[]): unknown => {
+  const entries = Object.entries(row);
+  for (const alias of aliases) {
+    const exact = entries.find(([k]) => stripAccentsLower(k) === alias);
+    if (exact && String(exact[1] ?? '').trim() !== '') return exact[1];
+  }
+  for (const alias of aliases) {
+    const partial = entries.find(([k]) => stripAccentsLower(k).includes(alias));
+    if (partial && String(partial[1] ?? '').trim() !== '') return partial[1];
+  }
+  return undefined;
+};
+
 const normalizeBranchName = (raw?: string | null): string => {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -190,11 +304,22 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
   const [activeSubTab, setActiveSubTab] = useState<string>('catalog');
   const [logsLoaded, setLogsLoaded] = useState(false);
 
-  // Filters
-  const [filterBranch, setFilterBranch] = useState<string>('all');
+  // Filters (nhân viên mặc định xem đúng kho chi nhánh mình)
+  const [filterBranch, setFilterBranch] = useState<string>(() =>
+    !isAdmin && userBranch ? userBranch : 'all'
+  );
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [onlyLowStock, setOnlyLowStock] = useState<boolean>(false);
   const [searchText, setSearchText] = useState<string>('');
+
+  // Excel batch import modal
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
+  const [excelPreviewRows, setExcelPreviewRows] = useState<ExcelSparePartPreviewRow[]>([]);
+  const [excelImportBranch, setExcelImportBranch] = useState<string>(() => userBranch || 'Chợ Mới');
+  const [excelImportMode, setExcelImportMode] = useState<'upsert_overwrite' | 'upsert_add' | 'create_only'>(
+    'upsert_overwrite'
+  );
+  const [excelFileName, setExcelFileName] = useState<string>('');
 
   // Create / Edit modal
   const [isPartModalOpen, setIsPartModalOpen] = useState(false);
@@ -277,20 +402,55 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
     }
   }, [isAdmin, activeSubTab, fetchAnalytics]);
 
+  const branchStats = useMemo(() => {
+    const statsMap = new Map<
+      string,
+      { branch: string; itemCount: number; totalQty: number; lowStockCount: number }
+    >();
+    BRANCH_OPTIONS.forEach((b) => {
+      statsMap.set(b.value, { branch: b.value, itemCount: 0, totalQty: 0, lowStockCount: 0 });
+    });
+
+    parts.forEach((p) => {
+      const b = normalizeBranchName(p.branch) || p.branch;
+      const cur = statsMap.get(b) || { branch: b, itemCount: 0, totalQty: 0, lowStockCount: 0 };
+      cur.itemCount += 1;
+      cur.totalQty += Number(p.stock_qty) || 0;
+      if (Number(p.stock_qty) <= Number(p.min_stock)) {
+        cur.lowStockCount += 1;
+      }
+      statsMap.set(b, cur);
+    });
+
+    return Array.from(statsMap.values());
+  }, [parts]);
+
+  const branchScopedParts = useMemo(() => {
+    if (filterBranch === 'all') return parts;
+    return parts.filter((item) => normalizeBranchName(item.branch) === filterBranch);
+  }, [parts, filterBranch]);
+
   const lowStockParts = useMemo(
-    () => parts.filter((p) => Number(p.stock_qty) <= Number(p.min_stock)),
-    [parts]
+    () => branchScopedParts.filter((p) => Number(p.stock_qty) <= Number(p.min_stock)),
+    [branchScopedParts]
   );
 
   const totalStockQty = useMemo(
-    () => parts.reduce((sum, p) => sum + (Number(p.stock_qty) || 0), 0),
-    [parts]
+    () => branchScopedParts.reduce((sum, p) => sum + (Number(p.stock_qty) || 0), 0),
+    [branchScopedParts]
   );
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    branchScopedParts.forEach((p) => {
+      counts.set(p.category, (counts.get(p.category) || 0) + 1);
+    });
+    return counts;
+  }, [branchScopedParts]);
 
   const filteredParts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return parts.filter((item) => {
-      if (filterBranch !== 'all' && item.branch !== filterBranch) return false;
+    return branchScopedParts.filter((item) => {
       if (filterCategory !== 'all' && item.category !== filterCategory) return false;
       if (onlyLowStock && Number(item.stock_qty) > Number(item.min_stock)) return false;
       if (!q) return true;
@@ -298,10 +458,11 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
         (item.code || '').toLowerCase().includes(q) ||
         item.name.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q) ||
-        item.branch.toLowerCase().includes(q)
+        item.branch.toLowerCase().includes(q) ||
+        (item.note || '').toLowerCase().includes(q)
       );
     });
-  }, [parts, filterBranch, filterCategory, onlyLowStock, searchText]);
+  }, [branchScopedParts, filterCategory, onlyLowStock, searchText]);
 
   const handleOpenCreatePart = () => {
     setEditingPart(null);
@@ -309,7 +470,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
     partForm.setFieldsValue({
       category: 'Ắc quy / Pin',
       unit: 'Cái',
-      branch: currentUser.branch || 'Chợ Mới',
+      branch: filterBranch !== 'all' ? filterBranch : currentUser.branch || 'Chợ Mới',
       retail_price: 0,
       wholesale_price: 0,
       cost_price: 0,
@@ -492,6 +653,195 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
     }
   };
 
+  const handleDownloadSampleExcel = async () => {
+    const XLSX = await import('xlsx');
+    const sampleRows = [
+      {
+        STT: 1,
+        'Tên Phụ Tùng': 'Acquy Yadea',
+        'Thông Số': '60V22AH',
+        'Màu Sắc': '',
+        ĐVT: 'Bình',
+        'SL Tồn': 15,
+        'Giá Bán Lẻ': 0,
+        'Giá Đại Lý': 0,
+        'Danh Mục': 'Ắc quy / Pin',
+        'Ghi chú': 'Mẫu file giống bảng kiểm kê cửa hàng',
+      },
+      {
+        STT: 2,
+        'Tên Phụ Tùng': 'Tựa lưng I8',
+        'Thông Số': '',
+        'Màu Sắc': 'Nâu',
+        ĐVT: 'Cái',
+        'SL Tồn': 1,
+        'Giá Bán Lẻ': 0,
+        'Giá Đại Lý': 0,
+        'Danh Mục': 'Phụ kiện',
+        'Ghi chú': '',
+      },
+    ];
+    const sheet = XLSX.utils.json_to_sheet(sampleRows);
+    sheet['!cols'] = [
+      { wch: 6 },
+      { wch: 24 },
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 8 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 30 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet, 'Ton kho');
+    XLSX.writeFile(wb, 'Mau_Nhap_Nhanh_Phu_Tung_Qua_Tang.xlsx');
+    message.success('Đã tải file mẫu Excel! Bạn cũng có thể upload thẳng file BẢNG TỒN KHO hiện có.');
+  };
+
+  const handleExcelFileSelect = async (file: File) => {
+    try {
+      const XLSX = await import('xlsx');
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const firstSheetName = wb.SheetNames[0];
+      if (!firstSheetName) {
+        message.error('File Excel không có sheet dữ liệu!');
+        return Upload.LIST_IGNORE;
+      }
+      const ws = wb.Sheets[firstSheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+
+      if (rawRows.length === 0) {
+        message.warning('File Excel không có dòng dữ liệu nào!');
+        return Upload.LIST_IGNORE;
+      }
+
+      const detectedBranchFromFile = normalizeBranchName(file.name);
+      const isValidBranch = BRANCH_OPTIONS.some((b) => b.value === detectedBranchFromFile);
+      const defaultBranch = isValidBranch
+        ? detectedBranchFromFile
+        : filterBranch !== 'all'
+          ? filterBranch
+          : userBranch || 'Chợ Mới';
+
+      const parsed: ExcelSparePartPreviewRow[] = [];
+      rawRows.forEach((row, idx) => {
+        const baseName = String(
+          pickExcelCol(row, ['ten phu tung', 'ten hang', 'mat hang', 'ten sp', 'ten']) ?? ''
+        ).trim();
+        if (!baseName) return;
+
+        const spec = String(pickExcelCol(row, ['thong so', 'quy cach', 'dung luong', 'size']) ?? '').trim();
+        const color = String(pickExcelCol(row, ['mau sac', 'mau']) ?? '').trim();
+
+        let fullName = baseName;
+        if (spec && !stripAccentsLower(fullName).includes(stripAccentsLower(spec))) {
+          fullName = `${fullName} ${spec}`;
+        }
+        if (color && !stripAccentsLower(fullName).includes(stripAccentsLower(color))) {
+          fullName = `${fullName} - ${color}`;
+        }
+        fullName = fullName.replace(/\s+/g, ' ').trim();
+
+        const rawUnit = String(pickExcelCol(row, ['dvt', 'don vi tinh', 'don vi']) ?? '').trim();
+        const rawCategory = String(pickExcelCol(row, ['danh muc', 'nhom hang', 'loai']) ?? '').trim();
+        const rawCode = String(pickExcelCol(row, ['ma phu tung', 'ma pt', 'ma hang', 'code']) ?? '').trim();
+        const rawNote = String(pickExcelCol(row, ['ghi chu', 'note']) ?? '').trim();
+        const rawRowBranch = String(pickExcelCol(row, ['chi nhanh', 'branch']) ?? '').trim();
+
+        const slTonRaw = pickExcelCol(row, ['sl ton', 'ton kho', 'ton cuoi', 'so luong ton']);
+        const slKhoRaw = pickExcelCol(row, ['sl kho', 'ton dau']);
+        const slNhapRaw = pickExcelCol(row, ['sl nhap', 'nhap']);
+        const slXuatRaw = pickExcelCol(row, ['sl xuat', 'xuat']);
+
+        let stockQty = 0;
+        if (slTonRaw !== undefined && String(slTonRaw).trim() !== '') {
+          stockQty = parseFlexNumber(slTonRaw);
+        } else {
+          const kho = parseFlexNumber(slKhoRaw);
+          const nhap = parseFlexNumber(slNhapRaw);
+          const xuat = parseFlexNumber(slXuatRaw);
+          stockQty = Math.max(0, kho + nhap - xuat);
+        }
+
+        const retailPrice = parseFlexNumber(pickExcelCol(row, ['gia ban le', 'gia le', 'retail']));
+        const wholesalePrice = parseFlexNumber(pickExcelCol(row, ['gia dai ly', 'gia si', 'wholesale']));
+        const costPrice = parseFlexNumber(pickExcelCol(row, ['gia nhap', 'gia von', 'cost']));
+        const minStockRaw = pickExcelCol(row, ['muc bao dong', 'bao dong', 'toi thieu', 'min']);
+        const minStock = minStockRaw !== undefined ? parseFlexNumber(minStockRaw) : 5;
+
+        parsed.push({
+          key: `${idx}_${fullName}`,
+          code: rawCode,
+          name: fullName,
+          category: rawCategory || inferSparePartCategory(fullName),
+          unit: rawUnit || inferSparePartUnit(fullName),
+          stock_qty: stockQty,
+          retail_price: retailPrice,
+          wholesale_price: wholesalePrice,
+          cost_price: costPrice,
+          min_stock: minStock,
+          note: rawNote,
+          branch: rawRowBranch ? normalizeBranchName(rawRowBranch) : undefined,
+        });
+      });
+
+      if (parsed.length === 0) {
+        message.warning('Không đọc được dòng phụ tùng hợp lệ nào từ file Excel!');
+        return Upload.LIST_IGNORE;
+      }
+
+      setExcelFileName(file.name);
+      setExcelImportBranch(defaultBranch);
+      setExcelPreviewRows(parsed);
+      setIsExcelImportOpen(true);
+    } catch (err) {
+      console.error('Excel read error:', err);
+      message.error('Không thể đọc file Excel! Hãy kiểm tra định dạng .xlsx / .xls.');
+    }
+    return Upload.LIST_IGNORE;
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (excelPreviewRows.length === 0) return;
+    setSubmitting(true);
+    try {
+      const payloadItems = excelPreviewRows.map((r) => ({
+        code: r.code || null,
+        name: r.name,
+        category: r.category || 'Khác',
+        unit: r.unit || 'Cái',
+        branch: r.branch || excelImportBranch,
+        retail_price: r.retail_price || 0,
+        wholesale_price: r.wholesale_price || 0,
+        cost_price: r.cost_price || 0,
+        stock_qty: r.stock_qty || 0,
+        min_stock: r.min_stock ?? 5,
+        note: r.note || null,
+      }));
+
+      const res = await sparePartService.batchImport({
+        branch: excelImportBranch,
+        mode: excelImportMode,
+        items: payloadItems,
+      });
+      message.success(res.data?.message || `Đã nhập ${payloadItems.length} mặt hàng vào kho ${excelImportBranch}!`, 5);
+      setIsExcelImportOpen(false);
+      setExcelPreviewRows([]);
+      setFilterBranch(excelImportBranch);
+      await fetchParts(activeSubTab === 'logs');
+      if (isAdmin && activeSubTab === 'revenue') {
+        fetchAnalytics();
+      }
+    } catch (err: any) {
+      message.error(err?.response?.data?.message || 'Nhập hàng loạt từ Excel thất bại!');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleExportPriceStockExcel = async () => {
     if (filteredParts.length === 0) {
       message.warning('Không có dữ liệu phụ tùng để xuất!');
@@ -581,27 +931,126 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
   };
 
   return (
-    <div style={{ paddingTop: 8 }}>
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+    <div style={{ paddingTop: 4 }}>
+      {/* BỘ CHỌN CHI NHÁNH RÕ RÀNG: CHI NHÁNH NÀO RA CHI NHÁNH NẤY */}
+      <Card
+        size="small"
+        style={{
+          marginBottom: 14,
+          borderRadius: 10,
+          background: 'linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%)',
+          borderColor: '#bfdbfe',
+        }}
+        styles={{ body: { padding: '12px 14px' } }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 8,
+            marginBottom: 10,
+          }}
+        >
+          <Space size={8}>
+            <ShopOutlined style={{ color: '#1d4ed8', fontSize: 16 }} />
+            <Text strong style={{ color: '#1e3a8a', fontSize: 14 }}>
+              Chọn Kho Chi Nhánh (Chi nhánh nào ra chi nhánh nấy)
+            </Text>
+          </Space>
+          {!isAdmin && userBranch && (
+            <Tag color="blue" style={{ margin: 0 }}>
+              Kho bạn phụ trách xuất/chuyển: <strong>{userBranch}</strong> (xem được giá các kho khác)
+            </Tag>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <Button
+            type={filterBranch === 'all' ? 'primary' : 'default'}
+            onClick={() => {
+              setFilterBranch('all');
+              setOnlyLowStock(false);
+            }}
+            style={{
+              borderRadius: 8,
+              fontWeight: 600,
+              height: 'auto',
+              padding: '6px 12px',
+            }}
+          >
+            🌐 Tất cả ({parts.length})
+          </Button>
+
+          {branchStats.map((st) => {
+            const isSelected = filterBranch === st.branch;
+            const isOwnBranch = !isAdmin && userBranch === st.branch;
+            return (
+              <Badge key={st.branch} count={st.lowStockCount > 0 ? st.lowStockCount : 0} size="small" offset={[-4, 2]}>
+                <Button
+                  type={isSelected ? 'primary' : 'default'}
+                  onClick={() => {
+                    setFilterBranch(st.branch);
+                    setOnlyLowStock(false);
+                  }}
+                  style={{
+                    borderRadius: 8,
+                    height: 'auto',
+                    padding: '6px 12px',
+                    borderColor: isSelected ? '#1677ff' : isOwnBranch ? '#91caff' : undefined,
+                    backgroundColor: !isSelected && isOwnBranch ? '#f0f7ff' : undefined,
+                  }}
+                >
+                  <Space size={6}>
+                    <span style={{ fontWeight: 600 }}>🏪 {st.branch}</span>
+                    <Tag
+                      color={isSelected ? 'geekblue' : 'default'}
+                      style={{ margin: 0, fontWeight: 600, borderRadius: 10 }}
+                    >
+                      {st.itemCount} món • {st.totalQty} tồn
+                    </Tag>
+                    {isOwnBranch && (
+                      <Tag color="green" style={{ margin: 0, fontSize: 10 }}>
+                        Kho của bạn
+                      </Tag>
+                    )}
+                  </Space>
+                </Button>
+              </Badge>
+            );
+          })}
+        </div>
+      </Card>
+
+      <Row gutter={[14, 14]} style={{ marginBottom: 14 }}>
         <Col xs={24} sm={8}>
-          <Card bordered style={{ borderRadius: 8, backgroundColor: '#e6f7ff', borderColor: '#91caff' }}>
+          <Card bordered style={{ borderRadius: 10, backgroundColor: '#f0f9ff', borderColor: '#bae6fd' }}>
             <Statistic
-              title={<span style={{ color: '#0958d9', fontWeight: 600 }}>Tổng Mặt Hàng Phụ Tùng</span>}
-              value={parts.length}
+              title={
+                <span style={{ color: '#0369a1', fontWeight: 600 }}>
+                  Mặt Hàng ({filterBranch === 'all' ? 'Toàn hệ thống' : filterBranch})
+                </span>
+              }
+              value={branchScopedParts.length}
               suffix="mặt hàng"
-              prefix={<ToolOutlined style={{ color: '#1677ff' }} />}
-              valueStyle={{ color: '#1677ff', fontWeight: 700 }}
+              prefix={<ToolOutlined style={{ color: '#0284c7' }} />}
+              valueStyle={{ color: '#0284c7', fontWeight: 700 }}
             />
           </Card>
         </Col>
         <Col xs={24} sm={8}>
-          <Card bordered style={{ borderRadius: 8, backgroundColor: '#f6ffed', borderColor: '#b7eb8f' }}>
+          <Card bordered style={{ borderRadius: 10, backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' }}>
             <Statistic
-              title={<span style={{ color: '#389e0d', fontWeight: 600 }}>Tổng Số Lượng Tồn Kho</span>}
+              title={
+                <span style={{ color: '#15803d', fontWeight: 600 }}>
+                  Tổng Tồn Kho ({filterBranch === 'all' ? 'Toàn hệ thống' : filterBranch})
+                </span>
+              }
               value={totalStockQty}
               suffix="đơn vị"
-              prefix={<InboxOutlined style={{ color: '#52c41a' }} />}
-              valueStyle={{ color: '#52c41a', fontWeight: 700 }}
+              prefix={<InboxOutlined style={{ color: '#16a34a' }} />}
+              valueStyle={{ color: '#16a34a', fontWeight: 700 }}
             />
           </Card>
         </Col>
@@ -609,9 +1058,9 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
           <Card
             bordered
             style={{
-              borderRadius: 8,
-              backgroundColor: lowStockParts.length > 0 ? '#fff2f0' : '#fafafa',
-              borderColor: lowStockParts.length > 0 ? '#ffccc7' : '#d9d9d9',
+              borderRadius: 10,
+              backgroundColor: lowStockParts.length > 0 ? '#fef2f2' : '#fafafa',
+              borderColor: lowStockParts.length > 0 ? '#fecaca' : '#e5e7eb',
               cursor: 'pointer',
             }}
             onClick={() => {
@@ -621,14 +1070,14 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
           >
             <Statistic
               title={
-                <span style={{ color: lowStockParts.length > 0 ? '#cf1322' : '#595959', fontWeight: 600 }}>
-                  Hàng Báo Động Cần Nhập
+                <span style={{ color: lowStockParts.length > 0 ? '#b91c1c' : '#595959', fontWeight: 600 }}>
+                  Cần Nhập Hàng ({filterBranch === 'all' ? 'Toàn hệ thống' : filterBranch})
                 </span>
               }
               value={lowStockParts.length}
               suffix="mặt hàng"
-              prefix={<AlertOutlined style={{ color: lowStockParts.length > 0 ? '#ff4d4f' : '#8c8c8c' }} />}
-              valueStyle={{ color: lowStockParts.length > 0 ? '#cf1322' : '#595959', fontWeight: 700 }}
+              prefix={<AlertOutlined style={{ color: lowStockParts.length > 0 ? '#dc2626' : '#8c8c8c' }} />}
+              valueStyle={{ color: lowStockParts.length > 0 ? '#dc2626' : '#595959', fontWeight: 700 }}
             />
           </Card>
         </Col>
@@ -638,16 +1087,21 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
         <Alert
           type="warning"
           showIcon
-          style={{ marginBottom: 16, borderRadius: 8 }}
+          style={{ marginBottom: 14, borderRadius: 10 }}
           message={
             <span>
-              Có <strong>{lowStockParts.length}</strong> phụ tùng đang ở mức tồn kho thấp hoặc hết hàng cần nhập bổ sung:{' '}
+              {filterBranch === 'all' ? 'Toàn hệ thống' : `Chi nhánh ${filterBranch}`} có{' '}
+              <strong>{lowStockParts.length}</strong> mặt hàng sắp hết hoặc hết hàng:{' '}
               <Text strong type="danger">
                 {lowStockParts
-                  .slice(0, 5)
-                  .map((p) => `${p.name} (${p.branch}: còn ${p.stock_qty})`)
+                  .slice(0, 4)
+                  .map((p) =>
+                    filterBranch === 'all'
+                      ? `${p.name} (${p.branch}: ${p.stock_qty})`
+                      : `${p.name} (${p.stock_qty})`
+                  )
                   .join(', ')}
-                {lowStockParts.length > 5 ? ` và ${lowStockParts.length - 5} mặt hàng khác...` : ''}
+                {lowStockParts.length > 4 ? ` và ${lowStockParts.length - 4} món khác...` : ''}
               </Text>
             </span>
           }
@@ -657,10 +1111,10 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
               danger
               onClick={() => {
                 setActiveSubTab('catalog');
-                setOnlyLowStock(true);
+                setOnlyLowStock((prev) => !prev);
               }}
             >
-              Xem hàng cần nhập
+              {onlyLowStock ? 'Hiện tất cả' : 'Lọc hàng cần nhập'}
             </Button>
           }
         />
@@ -684,37 +1138,23 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
               </span>
             ),
             children: (
-              <Card size="small" style={{ borderRadius: 8 }}>
+              <Card size="small" style={{ borderRadius: 10 }}>
                 <div
                   style={{
                     display: 'flex',
                     flexWrap: 'wrap',
                     justifyContent: 'space-between',
-                    gap: 12,
-                    marginBottom: 16,
+                    gap: 10,
+                    marginBottom: 12,
                   }}
                 >
                   <Space wrap>
-                    <Select
-                      value={filterBranch}
-                      onChange={setFilterBranch}
-                      style={{ width: 175 }}
-                      options={[{ label: '🏪 Tất cả chi nhánh', value: 'all' }, ...BRANCH_OPTIONS]}
-                    />
-
-                    <Select
-                      value={filterCategory}
-                      onChange={setFilterCategory}
-                      style={{ width: 160 }}
-                      options={[{ label: '📦 Tất cả danh mục', value: 'all' }, ...CATEGORY_OPTIONS]}
-                    />
-
                     <Input
-                      placeholder="Tìm tên phụ tùng, mã, chi nhánh..."
+                      placeholder="Tìm tên phụ tùng, quà tặng, mã, ghi chú..."
                       prefix={<SearchOutlined style={{ color: '#bfbfbf' }} />}
                       value={searchText}
                       onChange={(e) => setSearchText(e.target.value)}
-                      style={{ width: 240 }}
+                      style={{ width: 260 }}
                       allowClear
                     />
 
@@ -725,7 +1165,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                         icon={<AlertOutlined />}
                         onClick={() => setOnlyLowStock((prev) => !prev)}
                       >
-                        Cần nhập hàng
+                        Sắp hết / Hết
                       </Button>
                     </Badge>
 
@@ -748,96 +1188,190 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                     </Button>
 
                     <Button
-                      type="primary"
                       icon={<FileExcelOutlined />}
-                      style={{ backgroundColor: '#217346', borderColor: '#217346' }}
+                      style={{ borderColor: '#217346', color: '#217346' }}
                       onClick={handleExportPriceStockExcel}
                     >
-                      Xuất Bảng Giá Excel
+                      Xuất Excel
                     </Button>
 
                     {isAdmin && (
-                      <Button
-                        type="primary"
-                        icon={<PlusOutlined />}
-                        onClick={handleOpenCreatePart}
-                      >
-                        Thêm Phụ Tùng
-                      </Button>
+                      <>
+                        <Button icon={<DownloadOutlined />} onClick={handleDownloadSampleExcel}>
+                          Mẫu Excel
+                        </Button>
+
+                        <Upload beforeUpload={handleExcelFileSelect} showUploadList={false} accept=".xlsx,.xls">
+                          <Button
+                            type="primary"
+                            style={{ backgroundColor: '#08979c', borderColor: '#08979c' }}
+                            icon={<UploadOutlined />}
+                          >
+                            Nhập Nhanh Excel
+                          </Button>
+                        </Upload>
+
+                        <Button
+                          type="primary"
+                          icon={<PlusOutlined />}
+                          onClick={handleOpenCreatePart}
+                        >
+                          Thêm Mới
+                        </Button>
+                      </>
                     )}
                   </Space>
+                </div>
+
+                {/* Bộ lọc nhanh theo danh mục (Phụ tùng / Acquy / Sạc / Quà tặng) */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                  <Tag.CheckableTag
+                    checked={filterCategory === 'all'}
+                    onChange={() => setFilterCategory('all')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 16,
+                      border: '1px solid #d9d9d9',
+                      fontWeight: filterCategory === 'all' ? 600 : 400,
+                    }}
+                  >
+                    Tất cả danh mục ({branchScopedParts.length})
+                  </Tag.CheckableTag>
+                  {CATEGORY_OPTIONS.map((cat) => {
+                    const cnt = categoryCounts.get(cat.value) || 0;
+                    if (cnt === 0 && filterCategory !== cat.value) return null;
+                    const active = filterCategory === cat.value;
+                    return (
+                      <Tag.CheckableTag
+                        key={cat.value}
+                        checked={active}
+                        onChange={() => setFilterCategory(active ? 'all' : cat.value)}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: 16,
+                          border: active ? '1px solid #1677ff' : '1px solid #e5e7eb',
+                          fontWeight: active ? 600 : 400,
+                        }}
+                      >
+                        {cat.label} ({cnt})
+                      </Tag.CheckableTag>
+                    );
+                  })}
                 </div>
 
                 <Table<SparePartItem>
                   dataSource={filteredParts}
                   rowKey="id"
                   loading={loading}
-                  pagination={{ pageSize: 12, showSizeChanger: false }}
-                  scroll={{ x: 1250 }}
-                  size="middle"
+                  pagination={{ pageSize: 15, showSizeChanger: true, pageSizeOptions: ['15', '30', '50', '100'] }}
+                  scroll={{ x: 1120 }}
+                  size="small"
+                  rowClassName={(record) => {
+                    const qty = Number(record.stock_qty) || 0;
+                    const min = Number(record.min_stock) || 0;
+                    if (qty <= 0) return 'spare-row-out';
+                    if (qty <= min) return 'spare-row-low';
+                    return '';
+                  }}
                   columns={[
                     {
-                      title: 'MÃ PT',
-                      dataIndex: 'code',
-                      key: 'code',
-                      width: 110,
-                      render: (code) => (code ? <Text code>{code}</Text> : <Text type="secondary">---</Text>),
+                      title: 'STT',
+                      key: 'stt',
+                      width: 55,
+                      align: 'center',
+                      render: (_, __, idx) => <Text type="secondary">{idx + 1}</Text>,
                     },
                     {
-                      title: 'TÊN PHỤ TÙNG',
+                      title: 'TÊN PHỤ TÙNG / QUÀ TẶNG',
                       dataIndex: 'name',
                       key: 'name',
-                      width: 220,
+                      width: 270,
                       render: (name, record) => (
                         <div>
-                          <strong>{name}</strong>
-                          <div style={{ fontSize: 12, color: '#8c8c8c' }}>
-                            {record.category} • ĐVT: {record.unit}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: 14, color: '#111827' }}>{name}</strong>
+                            {record.code && (
+                              <Text code style={{ fontSize: 11 }}>
+                                {record.code}
+                              </Text>
+                            )}
                           </div>
+                          <Space size={4} wrap style={{ marginTop: 3 }}>
+                            <Tag
+                              color={CATEGORY_COLORS[record.category] || 'default'}
+                              style={{ margin: 0, fontSize: 11 }}
+                            >
+                              {record.category}
+                            </Tag>
+                            <Tag style={{ margin: 0, fontSize: 11 }}>ĐVT: {record.unit}</Tag>
+                          </Space>
+                          {record.note && (
+                            <div style={{ fontSize: 11, color: '#b45309', marginTop: 3 }}>
+                              📝 {record.note}
+                            </div>
+                          )}
                         </div>
                       ),
                     },
-                    {
-                      title: 'CHI NHÁNH',
-                      dataIndex: 'branch',
-                      key: 'branch',
-                      width: 125,
-                      render: (b) => <Tag color="blue">{b}</Tag>,
-                    },
+                    ...(filterBranch === 'all'
+                      ? [
+                          {
+                            title: 'CHI NHÁNH',
+                            dataIndex: 'branch',
+                            key: 'branch',
+                            width: 120,
+                            render: (b: string) => (
+                              <Tag color="blue" style={{ fontWeight: 600 }}>
+                                {b}
+                              </Tag>
+                            ),
+                          },
+                        ]
+                      : []),
                     {
                       title: 'GIÁ BÁN LẺ',
                       dataIndex: 'retail_price',
                       key: 'retail_price',
                       align: 'right',
-                      width: 135,
-                      render: (v) => (
-                        <Text strong style={{ color: '#389e0d' }}>
-                          {formatCurrency(v)}
-                        </Text>
-                      ),
+                      width: 125,
+                      render: (v) =>
+                        Number(v) > 0 ? (
+                          <Text strong style={{ color: '#15803d', fontSize: 13 }}>
+                            {formatCurrency(v)}
+                          </Text>
+                        ) : (
+                          <Text type="secondary" italic style={{ fontSize: 12 }}>
+                            Chưa đặt giá
+                          </Text>
+                        ),
                     },
                     {
                       title: 'GIÁ ĐẠI LÝ',
                       dataIndex: 'wholesale_price',
                       key: 'wholesale_price',
                       align: 'right',
-                      width: 135,
-                      render: (v) => (
-                        <Text strong style={{ color: '#722ed1' }}>
-                          {formatCurrency(v)}
-                        </Text>
-                      ),
+                      width: 125,
+                      render: (v) =>
+                        Number(v) > 0 ? (
+                          <Text strong style={{ color: '#7e22ce', fontSize: 13 }}>
+                            {formatCurrency(v)}
+                          </Text>
+                        ) : (
+                          <Text type="secondary" italic style={{ fontSize: 12 }}>
+                            Chưa đặt giá
+                          </Text>
+                        ),
                     },
                     {
-                      title: 'TỒN KHO / BÁO ĐỘNG',
+                      title: 'TỒN KHO',
                       key: 'stock',
-                      width: 175,
+                      width: 155,
                       align: 'center',
                       render: (_, record) => (
                         <Space direction="vertical" size={2}>
                           {renderStockTag(record)}
                           <Text type="secondary" style={{ fontSize: 11 }}>
-                            Mức báo động: ≤ {record.min_stock} {record.unit}
+                            Báo động: ≤ {record.min_stock} {record.unit}
                           </Text>
                         </Space>
                       ),
@@ -845,7 +1379,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                     {
                       title: 'THAO TÁC',
                       key: 'actions',
-                      width: isAdmin ? 380 : 215,
+                      width: isAdmin ? 345 : 195,
                       align: 'center',
                       render: (_, record) => {
                         const allowedBranch = canOperateOnBranch(record.branch);
@@ -857,8 +1391,8 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                             : '';
 
                         return (
-                          <Space size="small" wrap>
-                            <Tooltip title={disabledReason}>
+                          <Space size={4} wrap={false}>
+                            <Tooltip title={disabledReason || 'Xuất bán trừ kho'}>
                               <Button
                                 type="primary"
                                 size="small"
@@ -866,7 +1400,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                                 disabled={!allowedBranch || outOfStock}
                                 onClick={() => handleOpenSellModal(record)}
                               >
-                                Xuất bán
+                                Bán
                               </Button>
                             </Tooltip>
 
@@ -882,28 +1416,30 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                                 disabled={!allowedBranch || outOfStock}
                                 onClick={() => handleOpenTransferModal(record)}
                               >
-                                Chuyển kho
+                                Chuyển
                               </Button>
                             </Tooltip>
 
                             {isAdmin && (
                               <>
-                                <Button
-                                  size="small"
-                                  style={{ borderColor: '#52c41a', color: '#389e0d' }}
-                                  icon={<InboxOutlined />}
-                                  onClick={() => handleOpenImportModal(record)}
-                                >
-                                  Nhập kho
-                                </Button>
-                                <Button
-                                  type="link"
-                                  size="small"
-                                  icon={<EditOutlined />}
-                                  onClick={() => handleOpenEditPart(record)}
-                                >
-                                  Sửa
-                                </Button>
+                                <Tooltip title="Nhập thêm vào kho">
+                                  <Button
+                                    size="small"
+                                    style={{ borderColor: '#52c41a', color: '#389e0d' }}
+                                    icon={<InboxOutlined />}
+                                    onClick={() => handleOpenImportModal(record)}
+                                  >
+                                    Nhập
+                                  </Button>
+                                </Tooltip>
+                                <Tooltip title="Sửa tên / giá / tồn">
+                                  <Button
+                                    type="link"
+                                    size="small"
+                                    icon={<EditOutlined />}
+                                    onClick={() => handleOpenEditPart(record)}
+                                  />
+                                </Tooltip>
                                 <Popconfirm
                                   title="Xóa phụ tùng"
                                   description={`Bạn có chắc chắn muốn xóa [${record.name}]?`}
@@ -912,9 +1448,7 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                                   cancelText="Hủy"
                                   okButtonProps={{ danger: true }}
                                 >
-                                  <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-                                    Xóa
-                                  </Button>
+                                  <Button type="link" size="small" danger icon={<DeleteOutlined />} />
                                 </Popconfirm>
                               </>
                             )}
@@ -924,6 +1458,10 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
                     },
                   ]}
                 />
+                <style>{`
+                  .spare-row-out td { background-color: #fff1f2 !important; }
+                  .spare-row-low td { background-color: #fffbeb !important; }
+                `}</style>
               </Card>
             ),
           },
@@ -1707,6 +2245,168 @@ export const SparePartsManagement = ({ currentUser }: SparePartsManagementProps)
             >
               Bắt Đầu Đồng Bộ &amp; Trừ Kho
             </Button>
+          </div>
+        </Space>
+      </Modal>
+
+      {/* MODAL NHẬP NHANH HÀNG LOẠT TỪ FILE EXCEL (THEO ĐÚNG MẪU CỦA CỬA HÀNG) */}
+      <Modal
+        title={
+          <Space>
+            <FileExcelOutlined style={{ color: '#08979c' }} />
+            <span>Nhập Nhanh Từ Excel ({excelPreviewRows.length} mặt hàng)</span>
+          </Space>
+        }
+        open={isExcelImportOpen}
+        onCancel={() => setIsExcelImportOpen(false)}
+        footer={null}
+        destroyOnClose
+        width={920}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%', marginTop: 8 }}>
+          <Alert
+            type="info"
+            showIcon
+            message={
+              <span>
+                Đang đọc file: <strong>{excelFileName}</strong> — Hệ thống tự ghép{' '}
+                <em>Tên Phụ Tùng + Thông Số + Màu Sắc</em>, nhận diện <em>SL Tồn</em> và phân loại danh mục tự động.
+              </span>
+            }
+          />
+
+          <Row gutter={12}>
+            <Col xs={24} sm={10}>
+              <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                Nhập vào kho chi nhánh:
+              </Text>
+              <Select
+                value={excelImportBranch}
+                onChange={setExcelImportBranch}
+                options={BRANCH_OPTIONS}
+                style={{ width: '100%' }}
+              />
+            </Col>
+            <Col xs={24} sm={14}>
+              <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                Cách xử lý nếu mặt hàng đã có sẵn trong kho:
+              </Text>
+              <Radio.Group
+                value={excelImportMode}
+                onChange={(e) => setExcelImportMode(e.target.value)}
+                style={{ width: '100%' }}
+              >
+                <Space direction="vertical" size={2}>
+                  <Radio value="upsert_overwrite">
+                    <strong>Cập nhật tồn kho mới theo file</strong> (giữ nguyên giá đã đặt nếu file chưa có giá)
+                  </Radio>
+                  <Radio value="upsert_add">Cộng dồn thêm số lượng vào tồn hiện tại</Radio>
+                  <Radio value="create_only">Chỉ thêm món mới (bỏ qua món đã có)</Radio>
+                </Space>
+              </Radio.Group>
+            </Col>
+          </Row>
+
+          <Table<ExcelSparePartPreviewRow>
+            dataSource={excelPreviewRows}
+            rowKey="key"
+            size="small"
+            pagination={{ pageSize: 8, showSizeChanger: false }}
+            scroll={{ y: 310, x: 760 }}
+            columns={[
+              {
+                title: 'STT',
+                width: 50,
+                align: 'center',
+                render: (_, __, idx) => idx + 1,
+              },
+              {
+                title: 'TÊN PHỤ TÙNG / QUÀ TẶNG',
+                dataIndex: 'name',
+                width: 240,
+                render: (n, r) => (
+                  <div>
+                    <strong>{n}</strong>
+                    {r.note && <div style={{ fontSize: 11, color: '#b45309' }}>📝 {r.note}</div>}
+                  </div>
+                ),
+              },
+              {
+                title: 'DANH MỤC',
+                dataIndex: 'category',
+                width: 125,
+                render: (c) => <Tag color={CATEGORY_COLORS[c] || 'default'}>{c}</Tag>,
+              },
+              {
+                title: 'ĐVT',
+                dataIndex: 'unit',
+                width: 70,
+                align: 'center',
+              },
+              {
+                title: 'SL TỒN',
+                dataIndex: 'stock_qty',
+                width: 85,
+                align: 'center',
+                render: (q) => (
+                  <Tag color={q <= 0 ? 'red' : 'green'} style={{ fontWeight: 700 }}>
+                    {q}
+                  </Tag>
+                ),
+              },
+              {
+                title: 'GIÁ LẺ / ĐL',
+                width: 135,
+                align: 'right',
+                render: (_, r) =>
+                  r.retail_price > 0 || r.wholesale_price > 0 ? (
+                    <div style={{ fontSize: 11 }}>
+                      <div>Lẻ: {formatCurrency(r.retail_price)}</div>
+                      <div>ĐL: {formatCurrency(r.wholesale_price)}</div>
+                    </div>
+                  ) : (
+                    <Text type="secondary" italic style={{ fontSize: 11 }}>
+                      Đặt giá sau
+                    </Text>
+                  ),
+              },
+              {
+                title: '',
+                width: 55,
+                align: 'center',
+                render: (_, r) => (
+                  <Button
+                    type="text"
+                    danger
+                    size="small"
+                    icon={<DeleteOutlined />}
+                    onClick={() =>
+                      setExcelPreviewRows((prev) => prev.filter((item) => item.key !== r.key))
+                    }
+                  />
+                ),
+              },
+            ]}
+          />
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <Text type="secondary">
+              Tổng cộng <strong>{excelPreviewRows.length}</strong> mặt hàng • Tổng SL tồn:{' '}
+              <strong>{excelPreviewRows.reduce((s, r) => s + r.stock_qty, 0)}</strong>
+            </Text>
+            <Space>
+              <Button onClick={() => setIsExcelImportOpen(false)}>Hủy</Button>
+              <Button
+                type="primary"
+                icon={<CheckCircleOutlined />}
+                loading={submitting}
+                disabled={excelPreviewRows.length === 0}
+                style={{ backgroundColor: '#08979c', borderColor: '#08979c' }}
+                onClick={handleConfirmExcelImport}
+              >
+                Xác Nhận Nhập {excelPreviewRows.length} Món Vào {excelImportBranch}
+              </Button>
+            </Space>
           </div>
         </Space>
       </Modal>
